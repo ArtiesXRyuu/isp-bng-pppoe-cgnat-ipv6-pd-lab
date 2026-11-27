@@ -44,3 +44,22 @@ Container image vulnerability scanning is **NOT RUN**. No deployment,
 protocol traffic, or live integration acceptance was verified in this cloud.
 Stage 03 requires verified Stage 02 images and a functioning, isolated smoke
 topology with the bridge, VLAN and QinQ capabilities observed on its target host.
+
+### Stage 02 hardening
+
+Dependency resolution and optional pinned Trivy usage are automated.
+The Ubuntu keyring from the pinned official image verified all three live
+Ubuntu archive InRelease signatures and six amd64 indexes. A diagnostic
+simulation resolved 118 host candidates including dependencies, plus eight
+image package plans, using the live archive. Requests to all three dated snapshot
+suites returned HTTP 403 through the cloud proxy. The dated snapshot,
+host packages, and image packages remain unresolved and the lock was
+preserved. The Trivy archive and reported binary version were verified.
+Stage 02 image vulnerability scanning remains **NOT RUN**.
+
+The lifecycle now checks effective CAP_NET_ADMIN inside the controlled
+UID 0 exec before firewall and link setup. Non-root node entrypoints and
+instance ownership guards remain in place. Future bridge and QinQ setup
+can use the same scoped post-deploy path. Stage 03 will need to validate
+bridge-netfilter interactions with the existing forward-drop policy before
+changing it.

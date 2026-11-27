@@ -71,11 +71,14 @@ make topology PROFILE=smoke
 make topology PROFILE=full
 make check-topology
 .venv/bin/python -m automation.static_checks
+make resolve-dependencies
 make bootstrap
 make preflight PROFILE=smoke
 ```
 
-Installation, builds and live tests require the verified pins and environment
+The resolver writes a report and candidate lock by default. Apply a fully
+verified lock with `make resolve-dependencies APPLY=1`. Installation, builds
+and live tests require the verified pins and environment
 described in [deployment requirements](docs/deployment/requirements.md).
 The [bootstrap guide](docs/deployment/bootstrap.md) covers package and image
 provenance. The [lifecycle guide](docs/deployment/lifecycle.md) covers deploy,

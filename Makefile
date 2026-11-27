@@ -13,6 +13,7 @@ help:
 	  'make check-topology  Check both profiles against the pinned schema' \
 	  'make preflight [PROBE=1]  Observe host prerequisites and optionally probe a namespace' \
 	  'make bootstrap [APPLY=1]  Plan or explicitly install host prerequisites' \
+	  'make resolve-dependencies [APPLY=1]  Verify snapshot and prepare or atomically apply the lock' \
 	  'make build [SCAN=1]  Build pinned images and optionally scan them' \
 	  'make deploy PROFILE=smoke|full APPLY=1  Start a lab on an isolated host' \
 	  'make healthcheck PROFILE=smoke|full  Verify baseline connectivity and isolation' \
@@ -74,3 +75,9 @@ destroy:
 integration:
 	@[ "$(APPLY)" = 1 ] || { echo 'Integration requires APPLY=1 on an authorized isolated host' >&2; exit 2; }
 	ISP_LAB_INTEGRATION=1 $(PYTHON) -m pytest tests/integration
+
+.PHONY: resolve-dependencies
+HOST_PYTHON ?= python3
+
+resolve-dependencies:
+	$(HOST_PYTHON) -m automation.dependencies $(if $(SNAPSHOT),--snapshot "$(SNAPSHOT)") $(if $(filter 1,$(APPLY)),--apply)
