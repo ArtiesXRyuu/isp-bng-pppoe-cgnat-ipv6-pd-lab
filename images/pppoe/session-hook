@@ -1,0 +1,72 @@
+#!/bin/sh
+set -eu
+umask 077
+root=/run/isp-pppoe
+exec 8>"$root/hook.lock"
+flock -w 4 8
+# Root-only values compiled from the inventory, never supplied by PPP.
+read -r lan_host peer first last < "$root/network"
+numeric_ip() {
+  printf '%s\n' "$1" | awk -F. '
+    NF != 4 { exit 1 }
+    { for (i=1;i<=4;i++) if ($i !~ /^[0-9]+$/ || $i>255) exit 1
+      print $1*16777216+$2*65536+$3*256+$4 }
+  '
+}
+clear_session() {
+  nft -f - <<'NFT'
+flush set inet isp_bng_baseline ppp_active
+flush set ip isp_ppp_nat active
+NFT
+  if [ -f "$root/session" ]; then
+    read -r _ _ _ old_local old_peer < "$root/session"
+    # This deletion is restricted to the owned namespace and prior NAT tuple.
+    conntrack -D -f ipv4 -s "$lan_host" -d "$old_peer" --reply-dst "$old_local" \
+      >/dev/null 2>&1 || :
+    rm -f "$root/session"
+  fi
+}
+action=$1
+shift
+if [ "$action" = cleanup ]; then
+  clear_session
+  exit 0
+fi
+# pppd hook fields: ifname tty speed local remote ipparam.
+[ "$#" -ge 6 ] && [ "$1" = ppp-lab ] && [ "$5" = "$peer" ] || exit 1
+generation=$(cat "$root/generation")
+[ "$6" = "$generation" ] || exit 0
+pid=${PPPD_PID:?missing pppd process ID}
+case "$pid" in *[!0-9]*|'') exit 1 ;; esac
+state="$6 $pid $1 $4 $5"
+case "$action" in
+  up)
+    local_number=$(numeric_ip "$4")
+    first_number=$(numeric_ip "$first")
+    last_number=$(numeric_ip "$last")
+    [ "$local_number" -ge "$first_number" ] && [ "$local_number" -le "$last_number" ]
+    if [ -f "$root/session" ] && [ "$(cat "$root/session")" = "$state" ]; then
+      exit 0
+    fi
+    clear_session
+    printf '%s\n' "$state" > "$root/session.new"
+    # Make the session record available for cleanup even if the rule transaction fails.
+    mv "$root/session.new" "$root/session"
+    nft -f - <<NFT
+add element inet isp_bng_baseline ppp_active { $peer }
+add element ip isp_ppp_nat active { $peer }
+NFT
+    ;;
+  down)
+    # A stale ip-down may share the interface name and address with its successor.
+    if [ -f "$root/session" ] && [ "$(cat "$root/session")" = "$state" ]; then
+      # On pppd persistent reconnect the PID and even IPs can repeat. A live
+      # successor still owns the interface tuple, so this event cannot clear it.
+      if ! ip -4 -o addr show dev "$1" scope global up 2>/dev/null |
+          grep -Fq "inet $4 peer $5/32 "; then
+        clear_session
+      fi
+    fi
+    ;;
+  *) exit 2 ;;
+esac

@@ -56,3 +56,11 @@ ensure(
 )
 PY_PROBE
 printf 'Stage 03 customer/trunk classifiers and JSON inspection verified\n'
+nft -f - <<'NFT_PROBE'
+add chain inet isp_probe ppp_forward { type filter hook forward priority filter; policy drop; }
+add rule inet isp_probe ppp_forward ct state established,related tcp flags & syn == syn tcp option maxseg size > 1452 tcp option maxseg size set 1452
+add table ip isp_ppp_probe
+add chain ip isp_ppp_probe nat { type nat hook postrouting priority srcnat; }
+add rule ip isp_ppp_probe nat oifname "probe0" ip saddr 192.168.1.10 masquerade
+NFT_PROBE
+printf 'Stage 04 nftables connection tracking, NAT and bounded SYN MSS syntax verified\n'

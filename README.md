@@ -112,3 +112,19 @@ and MTU tests. The runtime suite records per-profile results and writes
 pcaps beneath private instance-specific directories. See the
 [Layer 2 test plan](docs/test-plan.md#stage-03-acceptance) and
 [capture controls](docs/architecture/l2-access.md#captures-and-stage-04-contract).
+
+## Stage 04 PPPoE
+
+```sh
+make pppoe-config PROFILE=smoke
+make pppoe-config PROFILE=full
+make check-pppoe
+```
+
+Runtime acceptance requires the verified Stage 02 and Stage 03 runtime.
+Use `make integration-pppoe PROFILE=smoke APPLY=1 LOCAL_AUTH=1` on an
+authorized isolated VM. Full also requires `FULL_FIXTURE=1`, and the
+exceptional six-session test requires `CAPACITY_FIXTURE=1`. The
+[session lifecycle](docs/operations/session-lifecycle.md) and
+[PPPoE contract](docs/protocols/pppoe.md) document service control, the
+temporary credential backend, and the evidence format.

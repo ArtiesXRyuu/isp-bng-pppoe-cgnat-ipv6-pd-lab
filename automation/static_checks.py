@@ -62,7 +62,9 @@ def main():
             fetch_linter(directory, name, pin)
         env = {**os.environ, "PATH": f"{directory}:{os.environ.get('PATH', '')}"}
         checks = {
-            "shellcheck": sorted(ROOT.glob("scripts/*.sh")) + sorted(ROOT.glob("images/*.sh")),
+            "shellcheck": sorted(ROOT.glob("scripts/*.sh"))
+            + sorted(ROOT.glob("images/*.sh"))
+            + sorted((ROOT / "images/pppoe").iterdir()),
             "hadolint": ["images/Dockerfile"],
             "actionlint": [".github/workflows/ci.yml"],
         }

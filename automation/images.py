@@ -44,8 +44,10 @@ def download(url, destination, expected):
 
 def build_fingerprint():
     digest = hashlib.sha256()
-    for path in sorted((ROOT / "images").iterdir()) + [ROOT / "versions.lock"]:
-        digest.update(path.name.encode() + b"\0")
+    for path in sorted(p for p in (ROOT / "images").rglob("*") if p.is_file()) + [
+        ROOT / "versions.lock"
+    ]:
+        digest.update(path.relative_to(ROOT).as_posix().encode() + b"\0")
         digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
 

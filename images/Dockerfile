@@ -28,8 +28,8 @@ RUN --mount=type=secret,id=apt_ca,required=true \
 RUN printf '%s  /tmp/accel-ppp.tar.gz\n' "${ACCEL_SHA256:?}" | sha256sum --check - \
     && mkdir /src \
     && tar -xzf /tmp/accel-ppp.tar.gz -C /src --strip-components=1 \
-    && grep -Fx 'ADD_SUBDIRECTORY(ipoe)' /src/accel-pppd/ctrl/CMakeLists.txt \
-    && sed -i '/^ADD_SUBDIRECTORY(ipoe)$/d' /src/accel-pppd/ctrl/CMakeLists.txt \
+    && grep -Fx 'ADD_SUBDIRECTORY(pppoe)' /src/accel-pppd/ctrl/CMakeLists.txt \
+    && printf 'ADD_SUBDIRECTORY(pppoe)\n' > /src/accel-pppd/ctrl/CMakeLists.txt \
     && cmake -S /src -B /build -DCMAKE_INSTALL_PREFIX=/opt/accel-ppp -DLIB_SUFFIX= \
        -DBUILD_IPOE_DRIVER=OFF -DBUILD_VLAN_MON_DRIVER=OFF -DBUILD_PPPOSEQ_DRIVER=OFF \
        -DBUILD_TESTING=OFF \
@@ -65,10 +65,16 @@ RUN --mount=type=secret,id=apt_ca,required=true \
     printf '%s\n' "${ACCEL_RUNTIME_PACKAGES:?}" \
     | APT_CA=/run/secrets/apt_ca xargs -r /usr/local/sbin/isp-apt-snapshot
 COPY --from=accel-source /opt/accel-ppp /opt/accel-ppp
-RUN for file in /opt/accel-ppp/sbin/accel-pppd /opt/accel-ppp/lib/accel-ppp/libpppoe.so; do \
-      ldd "$file" > /tmp/accel-links || exit 1; \
+COPY pppoe/supervise /usr/local/lib/isp-pppoe/supervise
+RUN set -eu; \
+    for module in pppoe auth_chap_md5 auth_pap chap-secrets ippool log_file; do \
+      test -f "/opt/accel-ppp/lib/accel-ppp/lib$module.so"; \
+    done; \
+    for file in /opt/accel-ppp/sbin/accel-pppd /opt/accel-ppp/bin/accel-cmd \
+      /opt/accel-ppp/lib/accel-ppp/*.so; do \
+      ldd "$file" > /tmp/accel-links; \
       if grep -F 'not found' /tmp/accel-links; then exit 1; fi; \
-    done && rm /tmp/accel-links
+    done; rm /tmp/accel-links
 USER 65534:65534
 
 FROM base AS cpe
@@ -78,15 +84,18 @@ RUN --mount=type=secret,id=apt_ca,required=true \
     printf '%s\n' "${CPE_PACKAGES:?}" \
     | APT_CA=/run/secrets/apt_ca xargs -r /usr/local/sbin/isp-apt-snapshot
 COPY --from=odhcp-source /opt/odhcp6c/sbin/odhcp6c /usr/local/sbin/odhcp6c
+COPY pppoe/ /usr/local/lib/isp-pppoe/
 RUN set -eu; \
     version="$(pppd --version 2>&1 | awk '/^pppd version / {print $3}')"; \
     test -n "$version"; \
     plugin="$(dpkg -L ppp | grep -E "/$version/(pppoe|rp-pppoe)\.so$" | head -n 1)"; \
     test -n "$plugin" && test -f "$plugin"; \
+    plugin="$(readlink -f "$plugin")"; \
     tr '\000' '\n' < "$plugin" | grep -aFx "$version"; \
     ldd "$plugin" > /tmp/pppd-plugin.log; \
     if grep -F 'not found' /tmp/pppd-plugin.log; then exit 1; fi; \
     printf '%s\n' "$plugin" > /usr/local/share/isp-pppoe-plugin; \
+    ln -s "$plugin" /usr/local/lib/isp-pppoe/pppoe.so; \
     rm /tmp/pppd-plugin.log
 USER 65534:65534
 

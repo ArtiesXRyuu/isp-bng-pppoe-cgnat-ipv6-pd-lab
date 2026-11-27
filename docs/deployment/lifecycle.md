@@ -80,3 +80,7 @@ state and verifies L01 on the live deployment.
 own instances on the authorized Ubuntu VM. Resolve dependencies and build
 the images first. Case evidence is saved under `artifacts/` and remains
 after cleanup. See the [capture guide](../architecture/l2-access.md).
+
+Stage 04 starts only through an explicit local fixture configuration on an
+owned Stage 03 deployment. See the [session lifecycle](../operations/session-lifecycle.md)
+for authorization flags, service commands, captures, and cleanup.

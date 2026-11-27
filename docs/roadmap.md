@@ -5,7 +5,7 @@
 | 01 | Repository standards, architecture, inventory, IPAM, canonical rendering, and CI | Implemented |
 | 02 | Container images, generated topology, host preflight, and lifecycle automation | Code implemented. Live validation BLOCKED. |
 | 03 | Implement bridged access, C-VLAN isolation, QinQ trunks, and aggregation | Code implemented. Live validation BLOCKED. |
-| 04 | Bring up CPE PPPoE and Accel-PPP session termination | NOT RUN |
+| 04 | Bring up CPE PPPoE and Accel-PPP session termination | Code implemented. Live validation BLOCKED. |
 | 05 | Integrate FreeRADIUS and PostgreSQL authentication, subscriber profiles, and accounting | NOT RUN |
 | 06 | Implement deterministic IPv4 CGNAT, port maps, and return routing | NOT RUN |
 | 07 | Implement IPv6CP, DHCPv6-PD, routed delegations, and subscriber LAN advertisements | NOT RUN |

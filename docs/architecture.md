@@ -90,3 +90,10 @@ ASW and a service-VLAN-filtering star on AGG-01. BNGs terminate nested
 802.1ad and 802.1Q interfaces without starting discovery services. See the
 [access architecture](architecture/l2-access.md) for the VLAN map, fencing
 rules, tag order, MTU budget, and Stage 04 activation contract.
+
+## Stage 04 subscriber sessions
+
+Accel-PPP listens on the Stage 03 home terminals. The CPE initiates from
+its unnumbered WAN interface and obtains an IPv4 point-to-point assignment
+through IPCP. Authorized session state opens a peer-only CPE forwarding and
+NAT path. See the [PPPoE contract](protocols/pppoe.md).

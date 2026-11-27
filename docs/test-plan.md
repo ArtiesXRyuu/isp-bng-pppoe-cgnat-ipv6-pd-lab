@@ -69,3 +69,18 @@ Reverse cases distinguish learned unicast from unknown-unicast flooding
 using the ASW and AGG FDB state. A capture with a startup timeout, early
 exit, packet limit, reported kernel drops, or invalid pcap cannot count as
 evidence. Results record the profile, acceptance ID, and per-circuit path.
+
+## Stage 04 acceptance
+
+| ID | Required live evidence |
+| --- | --- |
+| P01 | Real PADI/PADO/PADR/PADS sequence, correct AC, service name and VLAN, scoped session ID, and no standby response |
+| P02 | LCP and CHAP, IPCP success, peer connectivity and matching CLI/interface/address records |
+| P03 | Wrong password, unknown user, invalid service, and suspended subscriber in the normal full fixture; no PPP routes or active NAT sets after failure |
+| P04 | Controlled disconnect or PADT, reconnect, LCP echo timeout, SIGKILL cleanup, and duplicate username rejection |
+| P05 | Two concurrent smoke sessions or six in the separately authorized capacity fixture, with unique IPs, MTU/MRU, DF ping boundary, MSS and CPE NAT evidence |
+
+Normal full policy is evaluated separately with five eligible subscribers.
+Opt-in smoke variants `POOL_TEST=1` and `PAP_TEST=1` exercise the one-address
+pool and isolated PAP fixture. These variants preserve the acceptance status
+of unexecuted tests. Default unit/CI checks do not deploy the lab.

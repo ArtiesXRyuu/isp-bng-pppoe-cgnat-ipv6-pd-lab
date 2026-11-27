@@ -52,3 +52,5 @@ jobs:
         run: make check-topology PYTHON=python
       - name: Validate deterministic access plans and QinQ topology
         run: make check-access PYTHON=python
+      - name: Validate deterministic, secret-free PPPoE configuration
+        run: make check-pppoe PYTHON=python
