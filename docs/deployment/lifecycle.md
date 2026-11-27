@@ -54,3 +54,29 @@ On the authorized VM, `make integration APPLY=1` builds and verifies smoke,
 destroys it and redeploys it, and verifies that an unrelated sentinel network
 survives. Set up a verified Docker host before running this target. Ordinary
 unit tests execute no deployment.
+
+## Stage 03 access setup
+
+After Stage 02 baseline configuration, deploy derives the access plan from
+the recorded inventory and revalidates the container and network ownership.
+The Stage 03 step verifies effective NET_ADMIN, takes only affected lab
+veth ports down, installs and inspects all memberships and tc filters, then
+raises the ports. It disables bridge netfilter and IPv6 autoconfiguration
+only in the recorded lab namespaces. Host tools enter just the owned network
+namespace for these writes, which avoids Docker's read-only proc sysctl mount.
+
+Run `scripts/configure-access.sh --profile smoke --apply` under the same
+lifecycle lock to configure a healthy pre-Stage-03 instance or verify an
+already configured one without editing it. Unexpected pre-existing state
+blocks setup. Failed setup leaves affected ports down and retains its pending
+marker. New deployments use the existing instance rollback. For an existing
+instance with a pending marker, destroy that verified instance and deploy it
+again. Healthcheck retains the Stage 02 checks and verifies the Stage 03
+configuration when recorded. `make access-validate` requires the Stage 03
+state and verifies L01 on the live deployment.
+
+`make integration-l2 PROFILE=smoke APPLY=1` and
+`make integration-l2 PROFILE=full APPLY=1` create, test, and remove their
+own instances on the authorized Ubuntu VM. Resolve dependencies and build
+the images first. Case evidence is saved under `artifacts/` and remains
+after cleanup. See the [capture guide](../architecture/l2-access.md).

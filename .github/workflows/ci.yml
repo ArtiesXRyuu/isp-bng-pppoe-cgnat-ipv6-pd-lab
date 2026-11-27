@@ -50,3 +50,5 @@ jobs:
         run: python -m automation.static_checks
       - name: Validate deterministic topology against Containerlab schema
         run: make check-topology PYTHON=python
+      - name: Validate deterministic access plans and QinQ topology
+        run: make check-access PYTHON=python

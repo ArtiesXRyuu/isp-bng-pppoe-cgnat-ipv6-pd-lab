@@ -126,6 +126,10 @@
               "link": {
                 "$ref": "#/$defs/id"
               },
+              "wan_mac": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{2}(:[0-9a-f]{2}){5}$"
+              },
               "c_vlan": {
                 "type": "integer",
                 "minimum": 1,

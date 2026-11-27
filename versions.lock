@@ -102,7 +102,7 @@ reason = "The cloud proxy denies the Ubuntu Snapshot origin. The timestamp and s
 [stage02.host_packages]
 status = "UNRESOLVED"
 source = "https://packages.ubuntu.com/noble/"
-packages = ["docker.io", "docker-buildx", "nftables", "iproute2", "kmod", "util-linux", "ca-certificates", "curl", "gpgv", "python3", "python3-venv", "make", "bash"]
+packages = ["docker.io", "docker-buildx", "nftables", "iproute2", "kmod", "util-linux", "procps", "ca-certificates", "curl", "gpgv", "python3", "python3-venv", "make", "bash"]
 reason = "Resolve and test host packages from the signed snapshot before enabling bootstrap."
 
 [stage02.accel_ppp]
@@ -128,7 +128,7 @@ sha256 = "9e47d1ade0422dfb14671715a91805fbc88c282f81e4f719a7df139c5984d536"
 # including FRRouting and the ppp package that ships pppd and its PPPoE plugin.
 [stage02.image_packages]
 status = "UNRESOLVED"
-common = ["iproute2", "iputils-ping", "tcpdump", "nftables", "tini"]
+common = ["iproute2", "iputils-ping", "tcpdump", "nftables", "procps", "tini"]
 build = ["build-essential", "cmake"]
 accel_build = ["libpcre2-dev", "libssl-dev", "linux-libc-dev"]
 accel_runtime = ["libpcre2-8-0", "libssl3t64"]

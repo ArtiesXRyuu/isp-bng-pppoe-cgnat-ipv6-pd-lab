@@ -39,3 +39,16 @@ an approved named lab on the local Docker socket.
 The current package gates are blocked by missing verification of Ubuntu's
 dated snapshot. The cloud executor also lacks rootful Docker, namespace
 privilege, and `/dev/ppp`. Consult [versions.lock](../../versions.lock) for exact pins.
+
+## Stage 03 requirements
+
+Layer 2 also requires VLAN-aware Linux Bridge, 802.1Q and 802.1ad stacked
+VLAN devices, tc clsact, flower, matchall, and gact. Existing iproute2,
+nftables, and tcpdump packages provide the networking tooling and procps
+supplies sysctl. The snapshot resolver includes the new package requirement.
+The source lock remains gated until it has verified package plans.
+
+Preflight reports kernel evidence and required host binaries without
+modifying the system. `PROBE=1` exercises stacked VLANs, bridge filtering,
+software ingress actions, and the 1500/1504/1508 MTU settings inside a
+disposable namespace. Runtime health checks measure the per-link MTUs.
