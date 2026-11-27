@@ -1,0 +1,70 @@
+# Logical architecture
+
+```mermaid
+flowchart LR
+    H1["HOST-01–03"] --- C1["CPE-01–03"]
+    H2["HOST-04–06"] --- C2["CPE-04–06"]
+    C1 -- "C-VLAN 101–103" --- S1["ASW-01"]
+    C2 -- "C-VLAN 104–106" --- S2["ASW-02"]
+    S1 -- "S-VLAN 2001" --- A["AGG-01"]
+    S2 -- "S-VLAN 2002" --- A
+    A --- B1["BNG-01"]
+    A --- B2["BNG-02"]
+    B1 -- IPv4 --- C["CGN-01"]
+    B2 -- IPv4 --- C
+    C -- IPv4 --- E["EDGE-01 · AS65001"]
+    B1 -- IPv6 --- E
+    B2 -- IPv6 --- E
+    E -- "Dual-stack eBGP" --- U["UPSTREAM-01 · AS65002"]
+    U --- I["INTERNET-01"]
+    B1 -. RADIUS .-> R["AAA-01"]
+    B2 -. RADIUS .-> R
+    R -. SQL .-> D["DB-01"]
+    M["NMS-01"] -. telemetry .-> E
+```
+
+Solid lines show data-plane paths. Dashed lines show selected control-plane
+relationships on the management network. Service nodes join that network by
+`mgmt0`. NMS is one logical component and may use multiple containers later.
+
+| Layer | Responsibility |
+| --- | --- |
+| HOST and CPE | Generate traffic, establish PPPoE, request DHCPv6-PD, and advertise a delegated /64 on the subscriber LAN |
+| ASW and AGG | Isolate C-VLANs per access switch, encapsulate with an S-VLAN, and deliver the tagged circuits to the assigned BNG |
+| BNG | Terminate PPPoE, exchange RADIUS messages, assign subscriber addresses and prefixes, and apply rate policy |
+| CGN | Translate shared IPv4 addresses using deterministic TCP/UDP ports and return traffic to the appropriate BNG |
+| EDGE, UPSTREAM, and INTERNET | Exchange lab-only routes and provide a simulated internet destination |
+| AAA, DB, and NMS | Authenticate synthetic accounts, persist accounting and subscriber data, and collect telemetry |
+
+## Data paths
+
+IPv4 flows from the host through its CPE and PPPoE access circuit to the BNG.
+The CPE translates its reused LAN addresses to its PPP IPv4 address, and the
+BNG defaults toward CGN. CGN translates to its assigned documentation
+IPv4 address and forwards via EDGE and UPSTREAM to INTERNET. Return traffic
+reaches EDGE, then CGN for reverse translation, then the BNG holding the
+subscriber pool or more-specific PPP session route.
+
+IPv6CP establishes PPP link-local connectivity. DHCPv6-PD gives the CPE a
+routed /56. A /64 selected from it serves the host LAN. The BNG defaults to
+EDGE, then traffic passes through UPSTREAM to INTERNET without NAT66. EDGE
+routes each /49 toward its BNG on the return path. The optional global PPP
+WAN pool is independent from the delegated LAN prefixes.
+
+## Future MPLS/SR-MPLS L3VPN handoff
+
+EDGE is the lab-side CE. A future backbone PE is the BGP peer in a dedicated
+lab VRF. Allocate a dedicated dual-stack L3 point-to-point interface or tagged
+subinterface. Agree the interface and VLAN identifiers, IPv4 and IPv6
+addresses, peer ASNs, MTU (including any PE encapsulation overhead), and BGP
+timer policy in the handoff record. The PE manages labels, route
+distinguishers, and route-target import/export. EDGE exchanges IPv4 and IPv6
+unicast routes without carrying MPLS labels on the CE link.
+
+Allowlist only agreed simulated aggregates or CGN external host routes and
+IPv6 delegated blocks. Import only agreed lab destinations or an explicitly
+approved lab default. Deny management, subscriber shared IPv4, and reused
+CPE LAN ranges. Apply maximum-prefix limits and fail closed when the VRF,
+addresses, or policies are undefined. Acceptance requires reachability in
+both directions and evidence of isolation from other VRFs and the public
+internet. The interface, VRF, and BGP adjacency are future design work.

@@ -1,0 +1,739 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ISP broadband access laboratory inventory",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "routing_domains",
+    "networks",
+    "nodes",
+    "links",
+    "subscribers",
+    "service_profiles",
+    "vlans",
+    "pools",
+    "ipam",
+    "accounting",
+    "routing",
+    "auth_fixtures",
+    "profiles"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "routing_domains": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/id"
+      },
+      "uniqueItems": true
+    },
+    "networks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/network"
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/node"
+      }
+    },
+    "links": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/link"
+      }
+    },
+    "subscribers": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/subscriber"
+      }
+    },
+    "service_profiles": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "$ref": "#/$defs/service"
+      }
+    },
+    "vlans": {
+      "type": "object",
+      "required": [
+        "customer_scope",
+        "service_scope",
+        "service_tags",
+        "access"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "customer_scope": {
+          "const": "per-access-switch"
+        },
+        "service_scope": {
+          "const": "aggregation-fabric"
+        },
+        "service_tags": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "switch",
+              "s_vlan",
+              "uplink"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "switch": {
+                "$ref": "#/$defs/id"
+              },
+              "s_vlan": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4094
+              },
+              "uplink": {
+                "$ref": "#/$defs/id"
+              }
+            }
+          }
+        },
+        "access": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "subscriber",
+              "link",
+              "c_vlan"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "subscriber": {
+                "$ref": "#/$defs/id"
+              },
+              "link": {
+                "$ref": "#/$defs/id"
+              },
+              "c_vlan": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4094
+              }
+            }
+          }
+        }
+      }
+    },
+    "pools": {
+      "type": "object",
+      "required": [
+        "ipv4_parent",
+        "pd_parent",
+        "cgn_parent",
+        "ipv6",
+        "cgn",
+        "per_bng"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "ipv4_parent": {
+          "$ref": "#/$defs/id"
+        },
+        "pd_parent": {
+          "$ref": "#/$defs/id"
+        },
+        "cgn_parent": {
+          "$ref": "#/$defs/id"
+        },
+        "ipv6": {
+          "type": "object",
+          "required": [
+            "ipv6cp",
+            "optional_wan_network",
+            "wan_enabled",
+            "delegated_prefix_length",
+            "lan_prefix_length"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "ipv6cp": {
+              "const": "link-local-only"
+            },
+            "optional_wan_network": {
+              "$ref": "#/$defs/id"
+            },
+            "wan_enabled": {
+              "const": false
+            },
+            "delegated_prefix_length": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 128
+            },
+            "lan_prefix_length": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 128
+            }
+          }
+        },
+        "cgn": {
+          "type": "object",
+          "required": [
+            "protocols",
+            "block_size",
+            "mapping",
+            "usable_start",
+            "usable_end"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "protocols": {
+              "const": [
+                "tcp",
+                "udp"
+              ]
+            },
+            "block_size": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "mapping": {
+              "const": "ipv4-pool-offset"
+            },
+            "usable_start": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "usable_end": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            }
+          }
+        },
+        "per_bng": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/pool"
+          }
+        }
+      }
+    },
+    "ipam": {
+      "type": "object",
+      "required": [
+        "ipv4_assignments",
+        "pd_assignments"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "ipv4_assignments": {
+          "type": "array",
+          "minItems": 0,
+          "items": {
+            "$ref": "#/$defs/assignment"
+          }
+        },
+        "pd_assignments": {
+          "type": "array",
+          "minItems": 0,
+          "items": {
+            "$ref": "#/$defs/assignment"
+          }
+        }
+      }
+    },
+    "accounting": {
+      "type": "object",
+      "required": [
+        "session_key",
+        "events",
+        "references",
+        "runtime_only"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "session_key": {
+          "const": [
+            "nas_id",
+            "acct_session_id"
+          ]
+        },
+        "events": {
+          "const": [
+            "start",
+            "interim-update",
+            "stop"
+          ]
+        },
+        "references": {
+          "const": [
+            "subscriber",
+            "ipv4_assignment",
+            "delegated_prefix"
+          ]
+        },
+        "runtime_only": {
+          "const": true
+        }
+      }
+    },
+    "routing": {
+      "type": "object",
+      "required": [
+        "asns",
+        "static_routes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "asns": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967294
+          }
+        },
+        "static_routes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "node",
+              "via",
+              "prefix"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "node": {
+                "$ref": "#/$defs/id"
+              },
+              "via": {
+                "$ref": "#/$defs/id"
+              },
+              "prefix": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "auth_fixtures": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "subscriber",
+          "credential",
+          "expected"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/id"
+          },
+          "subscriber": {
+            "$ref": "#/$defs/id"
+          },
+          "credential": {
+            "enum": [
+              "runtime-generated",
+              "invalid-at-runtime"
+            ]
+          },
+          "expected": {
+            "enum": [
+              "accept",
+              "reject"
+            ]
+          }
+        }
+      }
+    },
+    "profiles": {
+      "type": "object",
+      "required": [
+        "smoke",
+        "full",
+        "scale"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "smoke": {
+          "$ref": "#/$defs/deployment"
+        },
+        "full": {
+          "$ref": "#/$defs/deployment"
+        },
+        "scale": {
+          "type": "object",
+          "required": [
+            "design_only",
+            "default",
+            "session_targets",
+            "capacity_model"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "design_only": {
+              "const": true
+            },
+            "default": {
+              "const": false
+            },
+            "session_targets": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "uniqueItems": true
+            },
+            "capacity_model": {
+              "const": "single-bng-worst-case"
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+    },
+    "node": {
+      "type": "object",
+      "required": [
+        "id",
+        "role",
+        "management_ip",
+        "interfaces",
+        "requires"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "role": {
+          "enum": [
+            "cpe",
+            "host",
+            "access-switch",
+            "aggregation",
+            "bng",
+            "cgnat",
+            "edge",
+            "upstream",
+            "aaa",
+            "database",
+            "monitoring",
+            "internet"
+          ]
+        },
+        "management_ip": {
+          "type": "string",
+          "minLength": 1
+        },
+        "interfaces": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/id"
+          }
+        },
+        "requires": {
+          "type": "array",
+          "minItems": 0,
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "network": {
+      "type": "object",
+      "required": [
+        "id",
+        "domain",
+        "prefixes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "domain": {
+          "$ref": "#/$defs/id"
+        },
+        "prefixes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "maxItems": 2
+        },
+        "parent": {
+          "$ref": "#/$defs/id"
+        }
+      }
+    },
+    "endpoint": {
+      "type": "object",
+      "required": [
+        "node",
+        "interface",
+        "addresses"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "node": {
+          "$ref": "#/$defs/id"
+        },
+        "interface": {
+          "$ref": "#/$defs/id"
+        },
+        "addresses": {
+          "type": "array",
+          "minItems": 0,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "maxItems": 2
+        }
+      }
+    },
+    "link": {
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "network",
+        "endpoints"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "kind": {
+          "enum": [
+            "access",
+            "qinq",
+            "subscriber-lan",
+            "transit"
+          ]
+        },
+        "network": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "endpoints": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "$ref": "#/$defs/endpoint"
+          },
+          "maxItems": 2
+        }
+      }
+    },
+    "subscriber": {
+      "type": "object",
+      "required": [
+        "id",
+        "cpe",
+        "host",
+        "access_switch",
+        "home_bng",
+        "service_profile",
+        "account_status"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "cpe": {
+          "$ref": "#/$defs/id"
+        },
+        "host": {
+          "$ref": "#/$defs/id"
+        },
+        "access_switch": {
+          "$ref": "#/$defs/id"
+        },
+        "home_bng": {
+          "$ref": "#/$defs/id"
+        },
+        "service_profile": {
+          "$ref": "#/$defs/id"
+        },
+        "account_status": {
+          "enum": [
+            "active",
+            "suspended"
+          ]
+        }
+      }
+    },
+    "service": {
+      "type": "object",
+      "required": [
+        "download_mbps",
+        "upload_mbps"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "download_mbps": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "upload_mbps": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "pool": {
+      "type": "object",
+      "required": [
+        "bng",
+        "ipv4_subnet",
+        "ipv4_peer",
+        "ipv4_start",
+        "ipv4_end",
+        "ipv6_pd",
+        "cgn_external",
+        "port_start",
+        "port_end"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "bng": {
+          "$ref": "#/$defs/id"
+        },
+        "ipv4_subnet": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ipv4_peer": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ipv4_start": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ipv4_end": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ipv6_pd": {
+          "type": "string",
+          "minLength": 1
+        },
+        "cgn_external": {
+          "type": "string",
+          "minLength": 1
+        },
+        "port_start": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "port_end": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        }
+      }
+    },
+    "assignment": {
+      "type": "object",
+      "required": [
+        "subscriber",
+        "value"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "subscriber": {
+          "$ref": "#/$defs/id"
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "deployment": {
+      "type": "object",
+      "required": [
+        "nodes",
+        "subscribers",
+        "sessions"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
+        },
+        "subscribers": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/id"
+          },
+          "uniqueItems": true
+        },
+        "sessions": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      }
+    }
+  }
+}

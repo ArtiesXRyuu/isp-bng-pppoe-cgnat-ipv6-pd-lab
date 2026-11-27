@@ -1,0 +1,824 @@
+# Stage 01 design inventory. No entry enables or deploys a service.
+schema_version: 1
+routing_domains:
+- management
+- provider
+- lan-01
+- lan-02
+- lan-03
+- lan-04
+- lan-05
+- lan-06
+networks:
+- id: management
+  domain: management
+  prefixes:
+  - 10.255.0.0/24
+- id: ipv4-transit
+  domain: provider
+  prefixes:
+  - 10.254.0.0/24
+- id: shared-ipv4
+  domain: provider
+  prefixes:
+  - 100.64.0.0/24
+- id: cgn-external
+  domain: provider
+  prefixes:
+  - 198.51.100.0/28
+- id: delegated-ipv6
+  domain: provider
+  prefixes:
+  - 2001:db8:1000::/48
+- id: ppp-ipv6-wan
+  domain: provider
+  prefixes:
+  - 2001:db8:1001::/48
+- id: lan-01
+  domain: lan-01
+  prefixes:
+  - 192.168.1.0/24
+- id: lan-02
+  domain: lan-02
+  prefixes:
+  - 192.168.1.0/24
+- id: lan-03
+  domain: lan-03
+  prefixes:
+  - 192.168.1.0/24
+- id: lan-04
+  domain: lan-04
+  prefixes:
+  - 192.168.1.0/24
+- id: lan-05
+  domain: lan-05
+  prefixes:
+  - 192.168.1.0/24
+- id: lan-06
+  domain: lan-06
+  prefixes:
+  - 192.168.1.0/24
+- id: bng1-cgn
+  domain: provider
+  prefixes:
+  - 10.254.0.0/30
+  parent: ipv4-transit
+- id: bng2-cgn
+  domain: provider
+  prefixes:
+  - 10.254.0.4/30
+  parent: ipv4-transit
+- id: bng1-edge
+  domain: provider
+  prefixes:
+  - 10.254.0.8/30
+  - 2001:db8:ffff:1::/64
+  parent: ipv4-transit
+- id: bng2-edge
+  domain: provider
+  prefixes:
+  - 10.254.0.12/30
+  - 2001:db8:ffff:2::/64
+  parent: ipv4-transit
+- id: cgn-edge
+  domain: provider
+  prefixes:
+  - 10.254.0.16/30
+  parent: ipv4-transit
+- id: edge-upstream
+  domain: provider
+  prefixes:
+  - 10.254.0.20/30
+  - 2001:db8:ffff:3::/64
+  parent: ipv4-transit
+- id: upstream-internet
+  domain: provider
+  prefixes:
+  - 203.0.113.0/24
+  - 2001:db8:dead:1::/64
+nodes:
+- id: CPE-01
+  role: cpe
+  management_ip: 10.255.0.10
+  interfaces:
+  - mgmt0
+  - wan0
+  - lan0
+  requires:
+  - ASW-01
+- id: HOST-01
+  role: host
+  management_ip: 10.255.0.11
+  interfaces:
+  - mgmt0
+  - eth1
+  requires:
+  - CPE-01
+- id: CPE-02
+  role: cpe
+  management_ip: 10.255.0.12
+  interfaces:
+  - mgmt0
+  - wan0
+  - lan0
+  requires:
+  - ASW-01
+- id: HOST-02
+  role: host
+  management_ip: 10.255.0.13
+  interfaces:
+  - mgmt0
+  - eth1
+  requires:
+  - CPE-02
+- id: CPE-03
+  role: cpe
+  management_ip: 10.255.0.14
+  interfaces:
+  - mgmt0
+  - wan0
+  - lan0
+  requires:
+  - ASW-01
+- id: HOST-03
+  role: host
+  management_ip: 10.255.0.15
+  interfaces:
+  - mgmt0
+  - eth1
+  requires:
+  - CPE-03
+- id: CPE-04
+  role: cpe
+  management_ip: 10.255.0.16
+  interfaces:
+  - mgmt0
+  - wan0
+  - lan0
+  requires:
+  - ASW-02
+- id: HOST-04
+  role: host
+  management_ip: 10.255.0.17
+  interfaces:
+  - mgmt0
+  - eth1
+  requires:
+  - CPE-04
+- id: CPE-05
+  role: cpe
+  management_ip: 10.255.0.18
+  interfaces:
+  - mgmt0
+  - wan0
+  - lan0
+  requires:
+  - ASW-02
+- id: HOST-05
+  role: host
+  management_ip: 10.255.0.19
+  interfaces:
+  - mgmt0
+  - eth1
+  requires:
+  - CPE-05
+- id: CPE-06
+  role: cpe
+  management_ip: 10.255.0.20
+  interfaces:
+  - mgmt0
+  - wan0
+  - lan0
+  requires:
+  - ASW-02
+- id: HOST-06
+  role: host
+  management_ip: 10.255.0.21
+  interfaces:
+  - mgmt0
+  - eth1
+  requires:
+  - CPE-06
+- id: ASW-01
+  role: access-switch
+  management_ip: 10.255.0.22
+  interfaces:
+  - mgmt0
+  - sub1
+  - sub2
+  - sub3
+  - uplink
+  requires:
+  - AGG-01
+- id: ASW-02
+  role: access-switch
+  management_ip: 10.255.0.23
+  interfaces:
+  - mgmt0
+  - sub1
+  - sub2
+  - sub3
+  - uplink
+  requires:
+  - AGG-01
+- id: AGG-01
+  role: aggregation
+  management_ip: 10.255.0.24
+  interfaces:
+  - mgmt0
+  - access1
+  - access2
+  - bng1
+  - bng2
+  requires: []
+- id: BNG-01
+  role: bng
+  management_ip: 10.255.0.25
+  interfaces:
+  - mgmt0
+  - access0
+  - cgn0
+  - edge0
+  requires:
+  - AGG-01
+  - AAA-01
+  - CGN-01
+  - EDGE-01
+- id: BNG-02
+  role: bng
+  management_ip: 10.255.0.26
+  interfaces:
+  - mgmt0
+  - access0
+  - cgn0
+  - edge0
+  requires:
+  - AGG-01
+  - AAA-01
+  - CGN-01
+  - EDGE-01
+- id: CGN-01
+  role: cgnat
+  management_ip: 10.255.0.27
+  interfaces:
+  - mgmt0
+  - bng1
+  - bng2
+  - edge0
+  requires:
+  - EDGE-01
+- id: EDGE-01
+  role: edge
+  management_ip: 10.255.0.28
+  interfaces:
+  - mgmt0
+  - bng1
+  - bng2
+  - cgn0
+  - up0
+  requires:
+  - UPSTREAM-01
+- id: UPSTREAM-01
+  role: upstream
+  management_ip: 10.255.0.29
+  interfaces:
+  - mgmt0
+  - edge0
+  - internet0
+  requires:
+  - INTERNET-01
+- id: AAA-01
+  role: aaa
+  management_ip: 10.255.0.30
+  interfaces:
+  - mgmt0
+  requires:
+  - DB-01
+- id: DB-01
+  role: database
+  management_ip: 10.255.0.31
+  interfaces:
+  - mgmt0
+  requires: []
+- id: NMS-01
+  role: monitoring
+  management_ip: 10.255.0.32
+  interfaces:
+  - mgmt0
+  requires: []
+- id: INTERNET-01
+  role: internet
+  management_ip: 10.255.0.33
+  interfaces:
+  - mgmt0
+  - up0
+  requires: []
+links:
+- id: lan-01
+  kind: subscriber-lan
+  network: lan-01
+  endpoints:
+  - node: CPE-01
+    interface: lan0
+    addresses:
+    - 192.168.1.1/24
+  - node: HOST-01
+    interface: eth1
+    addresses:
+    - 192.168.1.10/24
+- id: access-01
+  kind: access
+  network: null
+  endpoints:
+  - node: CPE-01
+    interface: wan0
+    addresses: []
+  - node: ASW-01
+    interface: sub1
+    addresses: []
+- id: lan-02
+  kind: subscriber-lan
+  network: lan-02
+  endpoints:
+  - node: CPE-02
+    interface: lan0
+    addresses:
+    - 192.168.1.1/24
+  - node: HOST-02
+    interface: eth1
+    addresses:
+    - 192.168.1.10/24
+- id: access-02
+  kind: access
+  network: null
+  endpoints:
+  - node: CPE-02
+    interface: wan0
+    addresses: []
+  - node: ASW-01
+    interface: sub2
+    addresses: []
+- id: lan-03
+  kind: subscriber-lan
+  network: lan-03
+  endpoints:
+  - node: CPE-03
+    interface: lan0
+    addresses:
+    - 192.168.1.1/24
+  - node: HOST-03
+    interface: eth1
+    addresses:
+    - 192.168.1.10/24
+- id: access-03
+  kind: access
+  network: null
+  endpoints:
+  - node: CPE-03
+    interface: wan0
+    addresses: []
+  - node: ASW-01
+    interface: sub3
+    addresses: []
+- id: lan-04
+  kind: subscriber-lan
+  network: lan-04
+  endpoints:
+  - node: CPE-04
+    interface: lan0
+    addresses:
+    - 192.168.1.1/24
+  - node: HOST-04
+    interface: eth1
+    addresses:
+    - 192.168.1.10/24
+- id: access-04
+  kind: access
+  network: null
+  endpoints:
+  - node: CPE-04
+    interface: wan0
+    addresses: []
+  - node: ASW-02
+    interface: sub1
+    addresses: []
+- id: lan-05
+  kind: subscriber-lan
+  network: lan-05
+  endpoints:
+  - node: CPE-05
+    interface: lan0
+    addresses:
+    - 192.168.1.1/24
+  - node: HOST-05
+    interface: eth1
+    addresses:
+    - 192.168.1.10/24
+- id: access-05
+  kind: access
+  network: null
+  endpoints:
+  - node: CPE-05
+    interface: wan0
+    addresses: []
+  - node: ASW-02
+    interface: sub2
+    addresses: []
+- id: lan-06
+  kind: subscriber-lan
+  network: lan-06
+  endpoints:
+  - node: CPE-06
+    interface: lan0
+    addresses:
+    - 192.168.1.1/24
+  - node: HOST-06
+    interface: eth1
+    addresses:
+    - 192.168.1.10/24
+- id: access-06
+  kind: access
+  network: null
+  endpoints:
+  - node: CPE-06
+    interface: wan0
+    addresses: []
+  - node: ASW-02
+    interface: sub3
+    addresses: []
+- id: qinq-01
+  kind: qinq
+  network: null
+  endpoints:
+  - node: ASW-01
+    interface: uplink
+    addresses: []
+  - node: AGG-01
+    interface: access1
+    addresses: []
+- id: bng-access-01
+  kind: qinq
+  network: null
+  endpoints:
+  - node: AGG-01
+    interface: bng1
+    addresses: []
+  - node: BNG-01
+    interface: access0
+    addresses: []
+- id: qinq-02
+  kind: qinq
+  network: null
+  endpoints:
+  - node: ASW-02
+    interface: uplink
+    addresses: []
+  - node: AGG-01
+    interface: access2
+    addresses: []
+- id: bng-access-02
+  kind: qinq
+  network: null
+  endpoints:
+  - node: AGG-01
+    interface: bng2
+    addresses: []
+  - node: BNG-02
+    interface: access0
+    addresses: []
+- id: bng1-cgn
+  kind: transit
+  network: bng1-cgn
+  endpoints:
+  - node: BNG-01
+    interface: cgn0
+    addresses:
+    - 10.254.0.1/30
+  - node: CGN-01
+    interface: bng1
+    addresses:
+    - 10.254.0.2/30
+- id: bng2-cgn
+  kind: transit
+  network: bng2-cgn
+  endpoints:
+  - node: BNG-02
+    interface: cgn0
+    addresses:
+    - 10.254.0.5/30
+  - node: CGN-01
+    interface: bng2
+    addresses:
+    - 10.254.0.6/30
+- id: bng1-edge
+  kind: transit
+  network: bng1-edge
+  endpoints:
+  - node: BNG-01
+    interface: edge0
+    addresses:
+    - 10.254.0.9/30
+    - 2001:db8:ffff:1::1/64
+  - node: EDGE-01
+    interface: bng1
+    addresses:
+    - 10.254.0.10/30
+    - 2001:db8:ffff:1::2/64
+- id: bng2-edge
+  kind: transit
+  network: bng2-edge
+  endpoints:
+  - node: BNG-02
+    interface: edge0
+    addresses:
+    - 10.254.0.13/30
+    - 2001:db8:ffff:2::1/64
+  - node: EDGE-01
+    interface: bng2
+    addresses:
+    - 10.254.0.14/30
+    - 2001:db8:ffff:2::2/64
+- id: cgn-edge
+  kind: transit
+  network: cgn-edge
+  endpoints:
+  - node: CGN-01
+    interface: edge0
+    addresses:
+    - 10.254.0.17/30
+  - node: EDGE-01
+    interface: cgn0
+    addresses:
+    - 10.254.0.18/30
+- id: edge-upstream
+  kind: transit
+  network: edge-upstream
+  endpoints:
+  - node: EDGE-01
+    interface: up0
+    addresses:
+    - 10.254.0.21/30
+    - 2001:db8:ffff:3::1/64
+  - node: UPSTREAM-01
+    interface: edge0
+    addresses:
+    - 10.254.0.22/30
+    - 2001:db8:ffff:3::2/64
+- id: upstream-internet
+  kind: transit
+  network: upstream-internet
+  endpoints:
+  - node: UPSTREAM-01
+    interface: internet0
+    addresses:
+    - 203.0.113.1/24
+    - 2001:db8:dead:1::1/64
+  - node: INTERNET-01
+    interface: up0
+    addresses:
+    - 203.0.113.10/24
+    - 2001:db8:dead:1::10/64
+vlans:
+  customer_scope: per-access-switch
+  service_scope: aggregation-fabric
+  service_tags:
+  - switch: ASW-01
+    s_vlan: 2001
+    uplink: qinq-01
+  - switch: ASW-02
+    s_vlan: 2002
+    uplink: qinq-02
+  access:
+  - subscriber: SUB-001
+    link: access-01
+    c_vlan: 101
+  - subscriber: SUB-002
+    link: access-02
+    c_vlan: 102
+  - subscriber: SUB-003
+    link: access-03
+    c_vlan: 103
+  - subscriber: SUB-004
+    link: access-04
+    c_vlan: 104
+  - subscriber: SUB-005
+    link: access-05
+    c_vlan: 105
+  - subscriber: SUB-006
+    link: access-06
+    c_vlan: 106
+service_profiles:
+  basic:
+    download_mbps: 25
+    upload_mbps: 5
+  standard:
+    download_mbps: 100
+    upload_mbps: 20
+  premium:
+    download_mbps: 250
+    upload_mbps: 50
+subscribers:
+- id: SUB-001
+  cpe: CPE-01
+  host: HOST-01
+  access_switch: ASW-01
+  home_bng: BNG-01
+  service_profile: basic
+  account_status: active
+- id: SUB-002
+  cpe: CPE-02
+  host: HOST-02
+  access_switch: ASW-01
+  home_bng: BNG-01
+  service_profile: basic
+  account_status: active
+- id: SUB-003
+  cpe: CPE-03
+  host: HOST-03
+  access_switch: ASW-01
+  home_bng: BNG-01
+  service_profile: standard
+  account_status: active
+- id: SUB-004
+  cpe: CPE-04
+  host: HOST-04
+  access_switch: ASW-02
+  home_bng: BNG-02
+  service_profile: standard
+  account_status: active
+- id: SUB-005
+  cpe: CPE-05
+  host: HOST-05
+  access_switch: ASW-02
+  home_bng: BNG-02
+  service_profile: premium
+  account_status: active
+- id: SUB-006
+  cpe: CPE-06
+  host: HOST-06
+  access_switch: ASW-02
+  home_bng: BNG-02
+  service_profile: premium
+  account_status: suspended
+pools:
+  ipv4_parent: shared-ipv4
+  pd_parent: delegated-ipv6
+  cgn_parent: cgn-external
+  ipv6:
+    ipv6cp: link-local-only
+    optional_wan_network: ppp-ipv6-wan
+    wan_enabled: false
+    delegated_prefix_length: 56
+    lan_prefix_length: 64
+  cgn:
+    protocols:
+    - tcp
+    - udp
+    block_size: 512
+    mapping: ipv4-pool-offset
+    usable_start: 1024
+    usable_end: 65535
+  per_bng:
+  - bng: BNG-01
+    ipv4_subnet: 100.64.0.0/25
+    ipv4_peer: 100.64.0.1
+    ipv4_start: 100.64.0.10
+    ipv4_end: 100.64.0.119
+    ipv6_pd: 2001:db8:1000::/49
+    cgn_external: 198.51.100.10
+    port_start: 1024
+    port_end: 65535
+  - bng: BNG-02
+    ipv4_subnet: 100.64.0.128/25
+    ipv4_peer: 100.64.0.129
+    ipv4_start: 100.64.0.138
+    ipv4_end: 100.64.0.247
+    ipv6_pd: 2001:db8:1000:8000::/49
+    cgn_external: 198.51.100.11
+    port_start: 1024
+    port_end: 65535
+ipam:
+  ipv4_assignments: []
+  pd_assignments: []
+accounting:
+  session_key: [nas_id, acct_session_id]
+  events: [start, interim-update, stop]
+  references: [subscriber, ipv4_assignment, delegated_prefix]
+  runtime_only: true
+routing:
+  asns:
+    EDGE-01: 65001
+    UPSTREAM-01: 65002
+  static_routes:
+  - node: BNG-01
+    via: CGN-01
+    prefix: 0.0.0.0/0
+  - node: BNG-01
+    via: EDGE-01
+    prefix: ::/0
+  - node: CGN-01
+    via: BNG-01
+    prefix: 100.64.0.0/25
+  - node: EDGE-01
+    via: CGN-01
+    prefix: 198.51.100.10/32
+  - node: EDGE-01
+    via: BNG-01
+    prefix: 2001:db8:1000::/49
+  - node: BNG-02
+    via: CGN-01
+    prefix: 0.0.0.0/0
+  - node: BNG-02
+    via: EDGE-01
+    prefix: ::/0
+  - node: CGN-01
+    via: BNG-02
+    prefix: 100.64.0.128/25
+  - node: EDGE-01
+    via: CGN-01
+    prefix: 198.51.100.11/32
+  - node: EDGE-01
+    via: BNG-02
+    prefix: 2001:db8:1000:8000::/49
+  - node: CGN-01
+    via: EDGE-01
+    prefix: 0.0.0.0/0
+auth_fixtures:
+- id: valid-auth
+  subscriber: SUB-001
+  credential: runtime-generated
+  expected: accept
+- id: invalid-auth
+  subscriber: SUB-001
+  credential: invalid-at-runtime
+  expected: reject
+- id: suspended-auth
+  subscriber: SUB-006
+  credential: runtime-generated
+  expected: reject
+profiles:
+  smoke:
+    nodes:
+    - CPE-01
+    - HOST-01
+    - CPE-02
+    - HOST-02
+    - ASW-01
+    - AGG-01
+    - BNG-01
+    - CGN-01
+    - EDGE-01
+    - UPSTREAM-01
+    - AAA-01
+    - DB-01
+    - INTERNET-01
+    subscribers:
+    - SUB-001
+    - SUB-002
+    sessions:
+      BNG-01: 2
+  full:
+    nodes:
+    - CPE-01
+    - HOST-01
+    - CPE-02
+    - HOST-02
+    - CPE-03
+    - HOST-03
+    - CPE-04
+    - HOST-04
+    - CPE-05
+    - HOST-05
+    - CPE-06
+    - HOST-06
+    - ASW-01
+    - ASW-02
+    - AGG-01
+    - BNG-01
+    - BNG-02
+    - CGN-01
+    - EDGE-01
+    - UPSTREAM-01
+    - AAA-01
+    - DB-01
+    - NMS-01
+    - INTERNET-01
+    subscribers:
+    - SUB-001
+    - SUB-002
+    - SUB-003
+    - SUB-004
+    - SUB-005
+    - SUB-006
+    sessions:
+      BNG-01: 3
+      BNG-02: 3
+  scale:
+    design_only: true
+    default: false
+    session_targets:
+    - 10
+    - 25
+    - 50
+    - 100
+    capacity_model: single-bng-worst-case
