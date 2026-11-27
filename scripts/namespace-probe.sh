@@ -27,3 +27,32 @@ tc filter add dev probe0 ingress pref 10 protocol 802.1ad flower skip_hw \
   num_of_vlans 2 vlan_id 2001 vlan_ethtype 802.1Q cvlan_id 101 action gact pass
 tc filter add dev probe0 ingress pref 1000 protocol all matchall skip_hw action gact drop
 printf 'Stage 03 stacked VLANs, bridge VLAN filtering, MTU and tc filters verified\n'
+ip link add probeq0 type veth peer name probeq1
+ip link add labbrq type bridge vlan_filtering 1 vlan_default_pvid 0 vlan_protocol 802.1Q
+ip link set probeq0 master labbrq
+bridge vlan add dev probeq0 vid 101 pvid untagged
+tc qdisc add dev probeq0 clsact
+tc filter add dev probeq0 ingress pref 10 protocol all flower skip_hw \
+  num_of_vlans 0 src_mac 02:00:00:00:00:01 action gact pass
+tc filter add dev probeq0 ingress pref 1000 protocol all matchall skip_hw action gact drop
+"${1:-python3}" - <<'PY_PROBE'
+import json
+
+from automation.access import ensure, trunk_filters, verify_filters
+from automation.runtime import run
+
+verify_filters(run, "probe0", trunk_filters([(2001, 101)]))
+verify_filters(run, "probeq0", [("all", {"num_of_vlans": 0, "src_mac": "02:00:00:00:00:01"})])
+vlans = {
+    row["ifname"]: row.get("vlans", [])
+    for row in json.loads(run("bridge", "-j", "vlan", "show").stdout)
+}
+ensure(vlans.get("probe1") == [{"vlan": 2001}], "probe trunk VLAN state differs")
+customer = vlans.get("probeq0", [])
+ensure(
+    len(customer) == 1 and customer[0]["vlan"] == 101
+    and set(customer[0].get("flags", [])) == {"PVID", "Egress Untagged"},
+    "probe customer VLAN state differs",
+)
+PY_PROBE
+printf 'Stage 03 customer/trunk classifiers and JSON inspection verified\n'

@@ -31,11 +31,57 @@ def ethernet(marker, source, destination=BROADCAST, *, tags=(), size=None):
     return header + struct.pack("!HBBHH", SESSION, 0x11, 0, 1, len(payload)) + payload
 
 
+def pado(marker, source, destination, *, service=b""):
+    """Build a synthetic PADO with the initiating PADI's Host-Uniq."""
+    ac_name = b"isp-stage03-fixture"
+    tags = b"".join(
+        struct.pack("!HH", tag, len(value)) + value
+        for tag, value in ((0x0102, ac_name), (0x0101, service), (0x0103, marker))
+    )
+    header = bytes.fromhex(destination.replace(":", "") + source.replace(":", ""))
+    return header + struct.pack("!HBBHH", DISCOVERY, 0x11, 0x07, 0, len(tags)) + tags
+
+
+def identity(frame):
+    """Return the PPPoE code, Host-Uniq or session marker data, and declared length."""
+    vlans, ethertype, available = describe(frame)
+    if ethertype not in {DISCOVERY, SESSION} or available < 6:
+        raise ValueError("not a complete PPPoE frame")
+    offset = 14 + 4 * len(vlans)
+    version, code, session, size = struct.unpack_from("!BBHH", frame, offset)
+    if version != 0x11 or size > available - 6:
+        raise ValueError("invalid PPPoE version or payload length")
+    data = frame[offset + 6 : offset + 6 + size]
+    if ethertype == SESSION:
+        if code != 0 or not session or not data.startswith(b"\x00\x21"):
+            raise ValueError("invalid synthetic PPPoE session format")
+        return code, data[2:], size
+    if session or code not in {0x09, 0x07}:
+        raise ValueError("invalid synthetic discovery header")
+    fields = {}
+    while data:
+        if len(data) < 4:
+            raise ValueError("truncated discovery tag")
+        tag, length = struct.unpack_from("!HH", data)
+        if len(data) < 4 + length or tag in fields:
+            raise ValueError("invalid discovery tag length or duplicate tag")
+        fields[tag] = data[4 : 4 + length]
+        data = data[4 + length :]
+    required = {0x0101, 0x0103} | ({0x0102} if code == 0x07 else set())
+    if not required <= fields.keys() or not fields[0x0103] or (code == 0x07 and not fields[0x0102]):
+        raise ValueError("missing required discovery tags")
+    return code, fields[0x0103], size
+
+
 def describe(frame):
+    if len(frame) < 14:
+        raise ValueError("truncated Ethernet header")
     offset = 12
     tags = []
     ethertype = struct.unpack_from("!H", frame, offset)[0]
     while ethertype in VLAN_TPIDS:
+        if len(frame) < offset + 6:
+            raise ValueError("truncated VLAN header")
         tci, inner = struct.unpack_from("!HH", frame, offset + 2)
         tags.append((ethertype, tci & 0xFFF))
         ethertype = inner

@@ -55,12 +55,17 @@ archive cannot clear the selected dated-snapshot gate.
 | Check | Required live evidence |
 | --- | --- |
 | L01 | JSON inspection of bridge protocol, ports, PVID, tagging, VLAN parents, ingress filters, management separation and MTUs for both profiles |
-| L02 | SUB-001 untagged PADI capture, captures with S2001/C101 on every trunk, decapsulated terminal capture, and equivalent checks for selected ASW-01 subscribers |
-| L03 | Full-only SUB-004 PADI on S2002/C104 and the BNG terminal, with equivalent checks for SUB-005 and SUB-006 |
-| L04 | Positive delivery controls, injected malformed/tagged/impersonation fixture captures, ingress drop counter deltas, and no cross-subscriber or management copies |
-| L05 | 1500-byte PPPoE-format Ethernet payload with correct tags and lengths, and an explicit oversized send failure |
+| L02 | Each selected ASW-01 subscriber has a forward PADI and reverse PADO capture with MAC and Host-Uniq checks. Full tests the home and standby terminals separately. |
+| L03 | Full-only S2002/C104–106 forward and reverse captures, each with home and standby cases. Smoke marks L03 NOT RUN. |
+| L04 | Each CPE has cross-subscriber broadcast and unicast checks. Every customer and trunk ingress has unique markers, source and guarded-port captures, drop deltas, and absent forbidden egress. Full includes valid S/C pairs on the wrong access trunk. |
+| L05 | Per-circuit 1500-byte session-format payload in both directions, including both full-profile BNG roles, and 1501-byte AF_PACKET rejection at the untagged source interface. |
 
 Run the smoke and full opt-in targets separately on an authorized runtime.
 Smoke records L03 as NOT RUN. A timeout without packet control and drop
 evidence does not satisfy isolation. The fixtures generate synthetic frames
 without opening PPP sessions or negotiating MTU/MRU.
+
+Reverse cases distinguish learned unicast from unknown-unicast flooding
+using the ASW and AGG FDB state. A capture with a startup timeout, early
+exit, packet limit, reported kernel drops, or invalid pcap cannot count as
+evidence. Results record the profile, acceptance ID, and per-circuit path.
