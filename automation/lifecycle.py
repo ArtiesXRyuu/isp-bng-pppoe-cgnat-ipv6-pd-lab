@@ -262,9 +262,19 @@ table inet {FIREWALL} {{
 """
 
 
+def verify_exec_capability(row):
+    status = execute(row, "cat", "/proc/self/status").stdout
+    caps = re.search(r"^CapEff:\s*([0-9a-fA-F]+)$", status, re.M)
+    require(
+        caps and int(caps[1], 16) & (1 << 12),
+        f"{row['Name']}: UID 0 Docker exec lacks effective CAP_NET_ADMIN",
+    )
+
+
 def configure(plan, rows):
     wait_for_links(plan, rows)
     for row in rows.values():
+        verify_exec_capability(row)
         for family in ("-4", "-6"):
             execute(row, "ip", family, "route", "flush", "default", "dev", MANAGEMENT_DEVICE)
         execute(row, "nft", "-f", "-", input_text=firewall_rules(plan))

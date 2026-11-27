@@ -36,3 +36,16 @@ has a runtime implementation.
 Default tests simulate ownership, kernel and dependency failure cases without
 deploying containers. Verify the live checks on an authorized Ubuntu VM via
 the [lifecycle guide](deployment/lifecycle.md).
+
+## Stage 02 dependency hardening
+
+Resolver tests exercise valid and tampered OpenPGP-signed metadata, package
+index digest and size checks, simulated transitive package cases, unsupported
+architectures, network failure, and partial verification. Default operation
+preserves the source lock. Explicit apply is tested against an isolated
+temporary lock. A scanner failure test verifies that a failed critical
+gate is recorded as FAIL.
+
+Treat signed archive and package verification, build success, live lifecycle,
+and image vulnerability scanning as distinct outcomes. Verifying the live
+archive cannot clear the selected dated-snapshot gate.

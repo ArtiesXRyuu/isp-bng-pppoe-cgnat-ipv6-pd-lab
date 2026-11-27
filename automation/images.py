@@ -6,11 +6,22 @@ import json
 import os
 import platform
 import shutil
+import subprocess
+import tarfile
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from automation.runtime import LabError, docker, gate, run, snapshot_arguments
+from automation.runtime import (
+    LabError,
+    docker,
+    gate,
+    image_package_arguments,
+    local_docker_env,
+    pinned_packages,
+    run,
+    snapshot_arguments,
+)
 from automation.stage02 import IMAGE_ROLES, ROOT, image_name, load_lock
 
 GENERATED = ROOT / "generated"
@@ -49,11 +60,81 @@ def image_metadata(tag):
     }
 
 
+def verified_trivy(pin, work):
+    if pin["status"] != "VERIFIED" or platform.machine() != "x86_64":
+        raise LabError("no verified Trivy release for this architecture")
+    work.mkdir()
+    archive = work / "trivy.tar.gz"
+    binary = work / "trivy"
+    try:
+        download(pin["url"], archive, pin["sha256"])
+        with tarfile.open(archive) as package:
+            member = package.getmember("trivy")
+            if not member.isfile():
+                raise LabError("Trivy archive does not contain a regular executable")
+            with package.extractfile(member) as source, binary.open("wb") as destination:
+                shutil.copyfileobj(source, destination)
+        binary.chmod(0o755)
+        version = run(binary, "--version").stdout.strip()
+        if version != f"Version: {pin['version']}":
+            raise LabError(f"unexpected Trivy version: {version}")
+    except (OSError, LabError, KeyError, tarfile.TarError, subprocess.SubprocessError) as exc:
+        raise LabError(f"pinned Trivy unavailable: {exc}") from exc
+    return binary, version
+
+
+def scan_image(scanner, family, image_id):
+    binary, version = scanner
+    scan_dir = GENERATED / "security"
+    scan_dir.mkdir(exist_ok=True)
+    metadata = scan_dir / f"{family}.scan.json"
+    critical = scan_dir / f"{family}.critical.json"
+    sbom = scan_dir / f"{family}.cdx.json"
+    critical.unlink(missing_ok=True)
+    sbom.unlink(missing_ok=True)
+    record = {"scanner": version, "date": utcnow(), "image_id": image_id, "status": "IN PROGRESS"}
+    metadata.write_text(json.dumps(record), encoding="utf-8")
+    common = (binary, "image", "--image-src", "docker")
+    try:
+        run(
+            *common,
+            "--format",
+            "cyclonedx",
+            "--output",
+            sbom,
+            image_id,
+            env=local_docker_env(),
+            timeout=900,
+        )
+        run(
+            *common,
+            "--scanners",
+            "vuln",
+            "--severity",
+            "CRITICAL",
+            "--exit-code",
+            "1",
+            "--format",
+            "json",
+            "--output",
+            critical,
+            image_id,
+            env=local_docker_env(),
+            timeout=900,
+        )
+        record["status"] = "PASS (critical vulnerability gate)"
+    except (LabError, OSError, TimeoutError, subprocess.SubprocessError) as exc:
+        record["status"] = "FAIL"
+        record["error"] = str(exc)
+        raise LabError(f"{family}: Trivy failed or found critical vulnerabilities: {exc}") from exc
+    finally:
+        metadata.write_text(json.dumps(record), encoding="utf-8")
+    return record["status"]
+
+
 def build(scan):
     lock = load_lock()
     gate(lock, "images")
-    if scan and not shutil.which("trivy"):
-        raise LabError("--scan requires Trivy installed from its official release")
     docker("info", "--format", "{{.ServerVersion}}")
     stage = lock["stage02"]
     base = stage["ubuntu_image"]
@@ -63,19 +144,18 @@ def build(scan):
         "UBUNTU_IMAGE": parent,
         "ACCEL_SHA256": stage["accel_ppp"]["sha256"],
         "ODHCP_SHA256": stage["odhcp6c"]["sha256"],
-        **{
-            f"{name.upper()}_PACKAGES": " ".join(values)
-            for name, values in stage["image_packages"].items()
-            if isinstance(values, list)
-        },
+        **image_package_arguments(stage["image_packages"]),
     }
     args = [arg for key, value in options.items() for arg in ("--build-arg", f"{key}={value}")]
     GENERATED.mkdir(exist_ok=True)
     fingerprint = build_fingerprint()
     images = {}
     with TemporaryDirectory() as directory:
-        context = Path(directory)
-        shutil.copytree(ROOT / "images", context, dirs_exist_ok=True)
+        work = Path(directory)
+        scanner = verified_trivy(stage["trivy"], work / "scanner") if scan else None
+        METADATA.unlink(missing_ok=True)
+        context = work / "context"
+        shutil.copytree(ROOT / "images", context)
         for key, name in (("accel_ppp", "accel-ppp"), ("odhcp6c", "odhcp6c")):
             pin = stage[key]
             download(pin["archive"], context / f"{name}.tar.gz", pin["sha256"])
@@ -104,43 +184,8 @@ def build(scan):
             if meta["platform"] != "linux/amd64" or meta["user"] != "65534:65534":
                 raise LabError(f"unexpected runtime platform or user for {tag}")
             meta["scan"] = "NOT RUN"
-            if scan:
-                scan_dir = GENERATED / "security"
-                scan_dir.mkdir(exist_ok=True)
-                scanner = run("trivy", "--version").stdout.strip()
-                (scan_dir / f"{family}.scan.json").write_text(
-                    json.dumps({"scanner": scanner, "date": utcnow(), "image_id": meta["id"]}),
-                    encoding="utf-8",
-                )
-                run(
-                    "trivy",
-                    "image",
-                    "--format",
-                    "cyclonedx",
-                    "--output",
-                    scan_dir / f"{family}.cdx.json",
-                    meta["id"],
-                    timeout=900,
-                    capture=False,
-                )
-                run(
-                    "trivy",
-                    "image",
-                    "--scanners",
-                    "vuln",
-                    "--severity",
-                    "CRITICAL",
-                    "--exit-code",
-                    "1",
-                    "--format",
-                    "json",
-                    "--output",
-                    scan_dir / f"{family}.critical.json",
-                    meta["id"],
-                    timeout=900,
-                    capture=False,
-                )
-                meta["scan"] = "PASS (critical vulnerability gate)"
+            if scanner:
+                meta["scan"] = scan_image(scanner, family, meta["id"])
             images[tag] = meta
     if build_fingerprint() != fingerprint:
         raise LabError("build inputs changed during build")
@@ -217,7 +262,7 @@ def bootstrap(apply):
             run("tar", "-xzf", archive, "-C", data, "containerlab")
         run(
             ROOT / "images/apt-snapshot.sh",
-            *host["packages"],
+            *pinned_packages(host["resolved"], host["packages"]),
             env={**os.environ, **snapshot_arguments(lock["stage02"]["apt_snapshot"])},
             timeout=1800,
             capture=False,

@@ -94,6 +94,10 @@ def gate(lock, scope):
     if blocked:
         raise LabError(f"{scope} dependency gate blocked: {', '.join(sorted(blocked))}")
     snapshot_arguments(stage["apt_snapshot"])
+    if scope in {"host", "release"}:
+        pinned_packages(stage["host_packages"].get("resolved"), stage["host_packages"]["packages"])
+    if scope in {"images", "deploy", "release"}:
+        image_package_arguments(stage["image_packages"])
     if scope in {"images", "deploy"}:
         image = stage["ubuntu_image"]
         for key in ("oci_index", "linux_amd64_manifest"):
@@ -108,6 +112,49 @@ def gate(lock, scope):
     if scope in {"host", "deploy"}:
         if not HASH.fullmatch(lock["runtime"]["containerlab"]["sha256"]):
             raise LabError("invalid Containerlab archive checksum")
+
+
+def pinned_packages(plan, names):
+    pins = {}
+    if not isinstance(plan, list):
+        raise LabError("verified package record is missing its dependency plan")
+    for entry in plan:
+        match = re.fullmatch(r"([a-z0-9][a-z0-9+.-]+):(amd64|all)=([0-9][a-zA-Z0-9.+:~_-]*)", entry)
+        if not match or match[1] in pins:
+            raise LabError(f"invalid or duplicate resolved package: {entry}")
+        pins[match[1]] = f"{match[1]}={match[3]}"
+    if not set(names) <= pins.keys():
+        raise LabError(f"dependency plan is missing packages: {sorted(set(names) - pins.keys())}")
+    return [pins[name] for name in names]
+
+
+def image_package_arguments(record):
+    plans = record.get("resolved", {})
+    family = {"build": "odhcp-builder", "accel_build": "accel-builder", "accel_runtime": "bng"}
+    arguments = {}
+    for name in (
+        "common",
+        "build",
+        "accel_build",
+        "accel_runtime",
+        "cpe",
+        "router",
+        "cgnat",
+        "endpoint",
+    ):
+        plan = "base" if name == "common" else family.get(name, name)
+        arguments[f"{name.upper()}_PACKAGES"] = " ".join(
+            pinned_packages(plans.get(plan), record[name])
+        )
+    # Derived targets install on top of the base or shared builder.
+    for plan in ("bng", "cpe", "router", "cgnat", "endpoint"):
+        shared = " ".join(pinned_packages(plans[plan], record["common"]))
+        if shared != arguments["COMMON_PACKAGES"]:
+            raise LabError(f"{plan}: package plan conflicts with the common image")
+    accel_shared = " ".join(pinned_packages(plans["accel-builder"], record["build"]))
+    if accel_shared != arguments["BUILD_PACKAGES"]:
+        raise LabError("Accel-PPP package plan conflicts with the shared builder")
+    return arguments
 
 
 def snapshot_arguments(pin):
