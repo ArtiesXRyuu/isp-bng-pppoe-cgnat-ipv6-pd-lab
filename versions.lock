@@ -1,0 +1,81 @@
+# TOML. VERIFIED identifies confirmed pins, not runtime compatibility.
+# A runtime rebuild or release is BLOCKED while required pins are UNRESOLVED.
+
+[platform]
+os = "Ubuntu 24.04 LTS"
+architecture = "x86_64"
+source = "https://releases.ubuntu.com/24.04/"
+status = "UNRESOLVED"
+reason = "Select a verified VM or base image digest and package snapshot for the runtime lab."
+
+[development]
+python = "3.12"
+dependencies = "requirements-dev.txt"
+source = "https://pypi.org/simple/"
+status = "VERIFIED"
+
+[development.gitleaks]
+version = "8.30.1"
+source = "https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1"
+artifact = "gitleaks_8.30.1_linux_x64.tar.gz"
+sha256 = "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+status = "VERIFIED"
+
+[ci]
+runner = "ubuntu-24.04"
+checkout = "11bd71901bbe5b1630ceea73d27597364c9af683" # actions/checkout v4.2.2
+setup_python = "a26af69be951a213d495a4c3e4e4022e16d87065" # actions/setup-python v5.6.0
+
+[runtime.containerlab]
+version = "0.83.0"
+source = "https://github.com/srl-labs/containerlab/releases/tag/v0.83.0"
+artifact = "containerlab_0.83.0_linux_amd64.tar.gz"
+sha256 = "1ee43b8fd5979d8baa205e267480d69177f7461b2d1bf512df144800c08cfe2c"
+status = "VERIFIED"
+
+[runtime.docker]
+source = "https://docs.docker.com/engine/install/ubuntu/"
+status = "UNRESOLVED"
+
+[runtime.base_images]
+source = "https://hub.docker.com/_/ubuntu"
+status = "UNRESOLVED"
+
+[runtime.accel_ppp]
+source = "https://github.com/accel-ppp/accel-ppp/releases"
+status = "UNRESOLVED"
+
+[runtime.freeradius]
+series = "3.x"
+source = "https://www.freeradius.org/releases/"
+status = "UNRESOLVED"
+
+[runtime.postgresql]
+source = "https://www.postgresql.org/ftp/source/"
+status = "UNRESOLVED"
+
+[runtime.frrouting]
+source = "https://github.com/FRRouting/frr/releases"
+status = "UNRESOLVED"
+
+[runtime.netfilter]
+nftables_source = "https://www.netfilter.org/projects/nftables/"
+conntrack_tools_source = "https://www.netfilter.org/projects/conntrack-tools/"
+status = "UNRESOLVED"
+
+[runtime.cpe]
+pppd_and_pppoe_plugin_source = "https://github.com/ppp-project/ppp/releases"
+odhcp6c_source = "https://github.com/openwrt/odhcp6c"
+radvd_source = "https://github.com/radvd-project/radvd/releases"
+dnsmasq_source = "https://thekelleys.org.uk/dnsmasq/"
+status = "UNRESOLVED"
+
+[runtime.monitoring]
+prometheus_source = "https://prometheus.io/download/"
+grafana_source = "https://grafana.com/grafana/download"
+status = "UNRESOLVED"
+
+[runtime.traffic_tests]
+iperf3_source = "https://github.com/esnet/iperf/releases"
+tcpdump_source = "https://www.tcpdump.org/"
+status = "UNRESOLVED"
