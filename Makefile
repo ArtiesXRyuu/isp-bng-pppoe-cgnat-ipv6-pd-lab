@@ -8,7 +8,16 @@ help:
 	  'make lint          Check Python style and formatting' \
 	  'make unit          Run Stage 01 tests' \
 	  'make generate      Validate and render generated/inventory.json' \
-	  'make check-config  Validate inventory and compare two independent renders'
+	  'make check-config  Validate inventory and compare two independent renders' \
+	  'make topology PROFILE=smoke|full  Render Containerlab YAML' \
+	  'make check-topology  Check both profiles against the pinned schema' \
+	  'make preflight [PROBE=1]  Observe host prerequisites and optionally probe a namespace' \
+	  'make bootstrap [APPLY=1]  Plan or explicitly install host prerequisites' \
+	  'make build [SCAN=1]  Build pinned images and optionally scan them' \
+	  'make deploy PROFILE=smoke|full APPLY=1  Start a lab on an isolated host' \
+	  'make healthcheck PROFILE=smoke|full  Verify baseline connectivity and isolation' \
+	  'make destroy PROFILE=smoke|full APPLY=1  Remove the owned deployment' \
+	  'make integration APPLY=1  Run opt-in smoke redeployment on an isolated host'
 
 lint:
 	$(PYTHON) -m ruff check .
@@ -30,3 +39,38 @@ check-config:
 	  cmp "$$tmp/first.json" "$$tmp/second.json"; \
 	  cd "$$tmp"; \
 	  sha256sum first.json second.json
+
+.PHONY: topology check-topology preflight bootstrap build deploy healthcheck destroy integration
+
+PROFILE ?= smoke
+APPLY ?= 0
+PROBE ?= 0
+SCAN ?= 0
+
+topology:
+	$(PYTHON) -m automation.topology --profile "$(PROFILE)" --inventory "$(INVENTORY)"
+
+check-topology:
+	$(PYTHON) -m automation.topology --check --inventory "$(INVENTORY)"
+
+preflight:
+	PYTHON="$(PYTHON)" scripts/preflight.sh --profile "$(PROFILE)" $(if $(filter 1,$(PROBE)),--probe)
+
+bootstrap:
+	scripts/bootstrap.sh $(if $(filter 1,$(APPLY)),--apply)
+
+build:
+	PYTHON="$(PYTHON)" scripts/build.sh $(if $(filter 1,$(SCAN)),--scan)
+
+deploy:
+	PYTHON="$(PYTHON)" scripts/deploy.sh --profile "$(PROFILE)" $(if $(filter 1,$(APPLY)),--apply)
+
+healthcheck:
+	PYTHON="$(PYTHON)" scripts/healthcheck.sh --profile "$(PROFILE)"
+
+destroy:
+	PYTHON="$(PYTHON)" scripts/destroy.sh --profile "$(PROFILE)" $(if $(filter 1,$(APPLY)),--apply)
+
+integration:
+	@[ "$(APPLY)" = 1 ] || { echo 'Integration requires APPLY=1 on an authorized isolated host' >&2; exit 2; }
+	ISP_LAB_INTEGRATION=1 $(PYTHON) -m pytest tests/integration

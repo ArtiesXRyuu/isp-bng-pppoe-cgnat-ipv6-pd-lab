@@ -22,3 +22,17 @@ QoS throughput, and telemetry. Smoke uses two subscriber pairs and one
 BNG. Full covers all 24 logical components. Scale reserves 10, 25, 50,
 and 100 sessions in design only. It must be explicitly selected once it
 has a runtime implementation.
+
+## Stage 02 acceptance
+
+| Check | Passing evidence |
+| --- | --- |
+| C01 | Pinned images built and image IDs plus source digests recorded |
+| C02 | Containerlab inspect matches the chosen profile and all veth endpoints are UP |
+| C03 | Actual preflight detects and explains unavailable device, kernel features and capabilities. Report simulated test results separately. |
+| C04 | Opt-in deployment, destruction and redeployment preserve an unrelated sentinel resource |
+| C05 | Direct IPv4 and IPv6 routes and management drop counters provide separate isolation evidence |
+
+Default tests simulate ownership, kernel and dependency failure cases without
+deploying containers. Verify the live checks on an authorized Ubuntu VM via
+the [lifecycle guide](deployment/lifecycle.md).

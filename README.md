@@ -9,7 +9,7 @@ IPv6 Prefix Delegation, BGP, QoS, and monitoring.
 components, six subscribers, 23 data-plane links, and smoke, full, and design-only
 scale profiles. This stage provides offline validation and canonical JSON
 generation. The lab is incomplete, runtime tests have status **NOT RUN**, and
-Stages 02–12 have no implementations.
+service implementation is scheduled for later stages.
 
 Subscriber hosts sit behind Linux CPE routers. Access switches and an
 aggregation switch carry PPPoE over VLANs to Accel-PPP BNGs. The IPv4 path
@@ -57,3 +57,28 @@ make generate
 renders byte for byte and by SHA-256. `make generate` writes the ignored
 `generated/inventory.json`. To validate a fixture, pass its path to
 `.venv/bin/python -m automation.ipam.validate path/to/inventory.yml`.
+
+## Stage 02 container and topology foundation
+
+Stage 02 adds seven image families and generates Containerlab definitions from
+the same inventory. Smoke selects 13 nodes, two subscribers and 11 data-plane
+links. Full selects 24 nodes, six subscribers and 23 links. Scale profiles remain
+design-only. The generated topologies keep Containerlab's management interface
+as `eth0`, which represents inventory `mgmt0`.
+
+```sh
+make topology PROFILE=smoke
+make topology PROFILE=full
+make check-topology
+.venv/bin/python -m automation.static_checks
+make bootstrap
+make preflight PROFILE=smoke
+```
+
+Installation, builds and live tests require the verified pins and environment
+described in [deployment requirements](docs/deployment/requirements.md).
+The [bootstrap guide](docs/deployment/bootstrap.md) covers package and image
+provenance. The [lifecycle guide](docs/deployment/lifecycle.md) covers deploy,
+healthcheck, destruction and opt-in integration. Review the [stage status](docs/status.md)
+for what was tested. Stage 02 provides baseline connectivity and isolation
+checks. Live deployment and future protocol services remain unverified.

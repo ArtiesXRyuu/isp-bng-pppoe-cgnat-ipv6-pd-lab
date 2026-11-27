@@ -68,3 +68,17 @@ CPE LAN ranges. Apply maximum-prefix limits and fail closed when the VRF,
 addresses, or policies are undefined. Acceptance requires reachability in
 both directions and evidence of isolation from other VRFs and the public
 internet. The interface, VRF, and BGP adjacency are future design work.
+
+## Stage 02 runtime boundary
+
+Smoke and full use a generated set of Linux nodes and veth links. Subscriber
+LAN and transit addresses are installed after links exist. Access and QinQ
+interfaces remain unnumbered and unbridged. Nodes share an internal
+management bridge within a deployment, and each has a separate network
+namespace. Node-local firewall and forwarding policies prevent management
+from carrying subscriber transit or public traffic. The preserved management
+IPv4 peer connectivity is for later control services.
+
+AAA, DB, and NMS share a lifecycle-only image. A running container signifies
+only lifecycle reachability. See [ADR 0002](adr/0002-containerlab-floor.md)
+and the [lifecycle guide](deployment/lifecycle.md).

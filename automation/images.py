@@ -1,0 +1,239 @@
+"""Verify sources, install approved host prerequisites, and build Stage 02 images."""
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import shutil
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from automation.runtime import LabError, docker, gate, run, snapshot_arguments
+from automation.stage02 import IMAGE_ROLES, ROOT, image_name, load_lock
+
+GENERATED = ROOT / "generated"
+METADATA = GENERATED / "stage02-images.json"
+FAMILIES = tuple(dict.fromkeys(IMAGE_ROLES.values()))
+HOST_ARTIFACT_PATH = Path("/usr/local/bin/containerlab")
+
+
+def utcnow():
+    return datetime.now(UTC).isoformat()
+
+
+def download(url, destination, expected):
+    run("curl", "-fsSL", "--max-time", "90", "-o", destination, url, timeout=95)
+    with destination.open("rb") as stream:
+        checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+    if checksum != expected:
+        raise LabError(f"checksum mismatch: {url}")
+
+
+def build_fingerprint():
+    digest = hashlib.sha256()
+    for path in sorted((ROOT / "images").iterdir()) + [ROOT / "versions.lock"]:
+        digest.update(path.name.encode() + b"\0")
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def image_metadata(tag):
+    row = json.loads(docker("image", "inspect", tag).stdout)[0]
+    return {
+        "id": row["Id"],
+        "repo_digests": row.get("RepoDigests") or [],
+        "platform": f"{row['Os']}/{row['Architecture']}",
+        "user": row["Config"]["User"],
+    }
+
+
+def build(scan):
+    lock = load_lock()
+    gate(lock, "images")
+    if scan and not shutil.which("trivy"):
+        raise LabError("--scan requires Trivy installed from its official release")
+    docker("info", "--format", "{{.ServerVersion}}")
+    stage = lock["stage02"]
+    base = stage["ubuntu_image"]
+    parent = f"{base['repository']}@{base['linux_amd64_manifest']}"
+    options = {
+        **snapshot_arguments(stage["apt_snapshot"]),
+        "UBUNTU_IMAGE": parent,
+        "ACCEL_SHA256": stage["accel_ppp"]["sha256"],
+        "ODHCP_SHA256": stage["odhcp6c"]["sha256"],
+        **{
+            f"{name.upper()}_PACKAGES": " ".join(values)
+            for name, values in stage["image_packages"].items()
+            if isinstance(values, list)
+        },
+    }
+    args = [arg for key, value in options.items() for arg in ("--build-arg", f"{key}={value}")]
+    GENERATED.mkdir(exist_ok=True)
+    fingerprint = build_fingerprint()
+    images = {}
+    with TemporaryDirectory() as directory:
+        context = Path(directory)
+        shutil.copytree(ROOT / "images", context, dirs_exist_ok=True)
+        for key, name in (("accel_ppp", "accel-ppp"), ("odhcp6c", "odhcp6c")):
+            pin = stage[key]
+            download(pin["archive"], context / f"{name}.tar.gz", pin["sha256"])
+        for family in FAMILIES:
+            tag = image_name(family)
+            docker(
+                "buildx",
+                "build",
+                "--load",
+                "--platform",
+                "linux/amd64",
+                "--target",
+                family,
+                "--secret",
+                "id=apt_ca,src=/etc/ssl/certs/ca-certificates.crt",
+                "--label",
+                f"org.isp-bng-lab.build={fingerprint}",
+                "-t",
+                tag,
+                *args,
+                context,
+                timeout=3600,
+                capture=False,
+            )
+            meta = image_metadata(tag)
+            if meta["platform"] != "linux/amd64" or meta["user"] != "65534:65534":
+                raise LabError(f"unexpected runtime platform or user for {tag}")
+            meta["scan"] = "NOT RUN"
+            if scan:
+                scan_dir = GENERATED / "security"
+                scan_dir.mkdir(exist_ok=True)
+                scanner = run("trivy", "--version").stdout.strip()
+                (scan_dir / f"{family}.scan.json").write_text(
+                    json.dumps({"scanner": scanner, "date": utcnow(), "image_id": meta["id"]}),
+                    encoding="utf-8",
+                )
+                run(
+                    "trivy",
+                    "image",
+                    "--format",
+                    "cyclonedx",
+                    "--output",
+                    scan_dir / f"{family}.cdx.json",
+                    meta["id"],
+                    timeout=900,
+                    capture=False,
+                )
+                run(
+                    "trivy",
+                    "image",
+                    "--scanners",
+                    "vuln",
+                    "--severity",
+                    "CRITICAL",
+                    "--exit-code",
+                    "1",
+                    "--format",
+                    "json",
+                    "--output",
+                    scan_dir / f"{family}.critical.json",
+                    meta["id"],
+                    timeout=900,
+                    capture=False,
+                )
+                meta["scan"] = "PASS (critical vulnerability gate)"
+            images[tag] = meta
+    if build_fingerprint() != fingerprint:
+        raise LabError("build inputs changed during build")
+    record = {
+        "created": utcnow(),
+        "fingerprint": fingerprint,
+        "source_pins": {
+            key: stage[key] for key in ("ubuntu_image", "apt_snapshot", "accel_ppp", "odhcp6c")
+        },
+        "images": images,
+    }
+    temporary = METADATA.with_suffix(".tmp")
+    temporary.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(METADATA)
+    print(f"Built {len(images)} image families; metadata: {METADATA}")
+
+
+def verify_images(plan):
+    if not METADATA.is_file():
+        raise LabError("missing image build metadata; run make build first")
+    record = json.loads(METADATA.read_text())
+    if record["fingerprint"] != build_fingerprint():
+        raise LabError(
+            "image metadata is stale; rebuild images from the current pins and Dockerfile"
+        )
+    tags = {image_name(IMAGE_ROLES[row["role"]]) for row in plan["nodes"].values()}
+    verified = {}
+    for tag in sorted(tags):
+        current = image_metadata(tag)
+        if (
+            current["id"] != record["images"].get(tag, {}).get("id")
+            or current["platform"] != "linux/amd64"
+            or current["user"] != "65534:65534"
+        ):
+            raise LabError(f"{tag}: local image differs from verified build metadata")
+        verified[tag] = current["id"]
+    return verified
+
+
+def bootstrap(apply):
+    lock = load_lock()
+    host = lock["stage02"]["host_packages"]
+    clab = lock["runtime"]["containerlab"]
+    print("Bootstrap plan: Ubuntu 24.04 LTS amd64, install " + ", ".join(host["packages"]))
+    print(f"Verify Containerlab {clab['version']} release archive before installing it.")
+    print("Create the Python virtual environment separately as an unprivileged checkout user.")
+    if not apply:
+        print("Plan only. Installation requires --apply and an isolated Ubuntu host.")
+        return
+    if os.geteuid() != 0:
+        raise LabError("bootstrap --apply needs explicit root execution; no automatic elevation")
+    config = platform.freedesktop_os_release()
+    if (
+        config["ID"] != "ubuntu"
+        or config["VERSION_ID"] != "24.04"
+        or os.uname().machine != "x86_64"
+    ):
+        raise LabError("bootstrap --apply requires Ubuntu 24.04 on x86_64")
+    gate(lock, "host")
+    path = shutil.which("containerlab")
+    if path:
+        from automation.runtime import clab_version
+
+        clab_version()
+    with TemporaryDirectory() as directory:
+        data = Path(directory)
+        if not path:
+            url = (
+                "https://github.com/srl-labs/containerlab/releases/download/"
+                f"v{clab['version']}/{clab['artifact']}"
+            )
+            archive = data / clab["artifact"]
+            download(url, archive, clab["sha256"])
+            run("tar", "-xzf", archive, "-C", data, "containerlab")
+        run(
+            ROOT / "images/apt-snapshot.sh",
+            *host["packages"],
+            env={**os.environ, **snapshot_arguments(lock["stage02"]["apt_snapshot"])},
+            timeout=1800,
+            capture=False,
+        )
+        if not path:
+            run("install", "-m", "0755", data / "containerlab", HOST_ARTIFACT_PATH)
+
+
+def bootstrap_cli():
+    parser = argparse.ArgumentParser(description="Plan or apply Stage 02 host bootstrap")
+    parser.add_argument("--apply", action="store_true")
+    try:
+        bootstrap(parser.parse_args().apply)
+    except (OSError, LabError) as exc:
+        parser.exit(1, f"bootstrap: {exc}\n")
+
+
+if __name__ == "__main__":
+    bootstrap_cli()

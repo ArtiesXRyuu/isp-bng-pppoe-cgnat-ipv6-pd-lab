@@ -1,0 +1,120 @@
+# hadolint global ignore=DL4006
+# Every stage inherits the Ubuntu Bash pipefail shell.
+ARG UBUNTU_IMAGE
+FROM ${UBUNTU_IMAGE} AS ubuntu
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+ARG APT_SNAPSHOT
+ARG APT_NOBLE_SHA256
+ARG APT_UPDATES_SHA256
+ARG APT_SECURITY_SHA256
+COPY apt-snapshot.sh /usr/local/sbin/isp-apt-snapshot
+RUN printf '#!/bin/sh\nexit 101\n' > /usr/sbin/policy-rc.d \
+    && chmod 0755 /usr/sbin/policy-rc.d
+
+FROM ubuntu AS build-tools
+ARG BUILD_PACKAGES
+RUN --mount=type=secret,id=apt_ca,required=true \
+    printf '%s\n' "${BUILD_PACKAGES:?}" \
+    | APT_CA=/run/secrets/apt_ca xargs -r /usr/local/sbin/isp-apt-snapshot
+
+FROM build-tools AS accel-source
+ARG ACCEL_SHA256
+ARG ACCEL_BUILD_PACKAGES
+COPY accel-ppp.tar.gz /tmp/accel-ppp.tar.gz
+RUN --mount=type=secret,id=apt_ca,required=true \
+    printf '%s\n' "${ACCEL_BUILD_PACKAGES:?}" \
+    | APT_CA=/run/secrets/apt_ca xargs -r /usr/local/sbin/isp-apt-snapshot
+RUN printf '%s  /tmp/accel-ppp.tar.gz\n' "${ACCEL_SHA256:?}" | sha256sum --check - \
+    && mkdir /src \
+    && tar -xzf /tmp/accel-ppp.tar.gz -C /src --strip-components=1 \
+    && grep -Fx 'ADD_SUBDIRECTORY(ipoe)' /src/accel-pppd/ctrl/CMakeLists.txt \
+    && sed -i '/^ADD_SUBDIRECTORY(ipoe)$/d' /src/accel-pppd/ctrl/CMakeLists.txt \
+    && cmake -S /src -B /build -DCMAKE_INSTALL_PREFIX=/opt/accel-ppp -DLIB_SUFFIX= \
+       -DBUILD_IPOE_DRIVER=OFF -DBUILD_VLAN_MON_DRIVER=OFF -DBUILD_PPPOSEQ_DRIVER=OFF \
+       -DBUILD_TESTING=OFF \
+    && cmake --build /build --parallel 2 \
+    && cmake --install /build \
+    && test -x /opt/accel-ppp/sbin/accel-pppd \
+    && test -f /opt/accel-ppp/lib/accel-ppp/libpppoe.so
+
+FROM build-tools AS odhcp-source
+ARG ODHCP_SHA256
+COPY odhcp6c.tar.gz /tmp/odhcp6c.tar.gz
+RUN printf '%s  /tmp/odhcp6c.tar.gz\n' "${ODHCP_SHA256:?}" | sha256sum --check - \
+    && mkdir /src \
+    && tar -xzf /tmp/odhcp6c.tar.gz -C /src --strip-components=1 \
+    && cmake -S /src -B /build -DUSE_LIBUBOX=OFF -DCMAKE_INSTALL_PREFIX=/opt/odhcp6c \
+    && cmake --build /build --parallel 2 \
+    && cmake --install /build \
+    && test -x /opt/odhcp6c/sbin/odhcp6c
+
+FROM ubuntu AS base
+ARG COMMON_PACKAGES
+RUN --mount=type=secret,id=apt_ca,required=true \
+    printf '%s\n' "${COMMON_PACKAGES:?}" \
+    | APT_CA=/run/secrets/apt_ca xargs -r /usr/local/sbin/isp-apt-snapshot
+COPY entrypoint.sh /usr/local/bin/isp-lifecycle
+USER 65534:65534
+ENTRYPOINT ["/usr/local/bin/isp-lifecycle"]
+
+FROM base AS bng
+USER 0:0
+ARG ACCEL_RUNTIME_PACKAGES
+RUN --mount=type=secret,id=apt_ca,required=true \
+    printf '%s\n' "${ACCEL_RUNTIME_PACKAGES:?}" \
+    | APT_CA=/run/secrets/apt_ca xargs -r /usr/local/sbin/isp-apt-snapshot
+COPY --from=accel-source /opt/accel-ppp /opt/accel-ppp
+RUN for file in /opt/accel-ppp/sbin/accel-pppd /opt/accel-ppp/lib/accel-ppp/libpppoe.so; do \
+      ldd "$file" > /tmp/accel-links || exit 1; \
+      if grep -F 'not found' /tmp/accel-links; then exit 1; fi; \
+    done && rm /tmp/accel-links
+USER 65534:65534
+
+FROM base AS cpe
+USER 0:0
+ARG CPE_PACKAGES
+RUN --mount=type=secret,id=apt_ca,required=true \
+    printf '%s\n' "${CPE_PACKAGES:?}" \
+    | APT_CA=/run/secrets/apt_ca xargs -r /usr/local/sbin/isp-apt-snapshot
+COPY --from=odhcp-source /opt/odhcp6c/sbin/odhcp6c /usr/local/sbin/odhcp6c
+RUN set -eu; \
+    version="$(pppd --version 2>&1 | awk '/^pppd version / {print $3}')"; \
+    test -n "$version"; \
+    plugin="$(dpkg -L ppp | grep -E "/$version/(pppoe|rp-pppoe)\.so$" | head -n 1)"; \
+    test -n "$plugin" && test -f "$plugin"; \
+    tr '\000' '\n' < "$plugin" | grep -aFx "$version"; \
+    ldd "$plugin" > /tmp/pppd-plugin.log; \
+    if grep -F 'not found' /tmp/pppd-plugin.log; then exit 1; fi; \
+    printf '%s\n' "$plugin" > /usr/local/share/isp-pppoe-plugin; \
+    rm /tmp/pppd-plugin.log
+USER 65534:65534
+
+FROM base AS switch
+
+FROM base AS cgnat
+USER 0:0
+ARG CGNAT_PACKAGES
+RUN --mount=type=secret,id=apt_ca,required=true \
+    printf '%s\n' "${CGNAT_PACKAGES:?}" \
+    | APT_CA=/run/secrets/apt_ca xargs -r /usr/local/sbin/isp-apt-snapshot
+USER 65534:65534
+
+FROM base AS router
+USER 0:0
+ARG ROUTER_PACKAGES
+RUN --mount=type=secret,id=apt_ca,required=true \
+    printf '%s\n' "${ROUTER_PACKAGES:?}" \
+    | APT_CA=/run/secrets/apt_ca xargs -r /usr/local/sbin/isp-apt-snapshot
+RUN test -x /usr/lib/frr/bgpd && getent passwd frr
+USER 65534:65534
+
+FROM base AS endpoint
+USER 0:0
+ARG ENDPOINT_PACKAGES
+RUN --mount=type=secret,id=apt_ca,required=true \
+    printf '%s\n' "${ENDPOINT_PACKAGES:?}" \
+    | APT_CA=/run/secrets/apt_ca xargs -r /usr/local/sbin/isp-apt-snapshot
+USER 65534:65534
+
+FROM base AS lifecycle

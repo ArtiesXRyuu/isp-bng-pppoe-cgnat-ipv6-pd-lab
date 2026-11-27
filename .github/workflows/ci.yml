@@ -46,3 +46,7 @@ jobs:
       - run: make lint PYTHON=python
       - run: make unit PYTHON=python
       - run: make check-config PYTHON=python
+      - name: Validate Stage 02 shell scripts, Dockerfile, workflow, and locks
+        run: python -m automation.static_checks
+      - name: Validate deterministic topology against Containerlab schema
+        run: make check-topology PYTHON=python
