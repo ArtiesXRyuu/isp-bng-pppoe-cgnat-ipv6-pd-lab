@@ -1,0 +1,41 @@
+# Stage 02 host requirements
+
+Use an authorized, disposable Ubuntu 24.04 LTS x86_64 VM with kernel 6.8 or
+later, a local rootful Docker Engine, buildx, Containerlab 0.83.0, and
+Python 3.12. Smoke targets two CPUs, 4 GiB RAM and 12 GiB free disk. Full
+targets four CPUs, 8 GiB RAM and 20 GiB free disk. The preflight checks
+available capacity and fails on relevant host route, Docker subnet or name
+conflicts. Smoke and full share the management CIDR, so only one can run on
+a host at a time. The validator also reserves the provider transit and pool
+prefixes. Subscriber LAN reuse is confined to node namespaces.
+
+`make preflight` is observational. It checks host/root privileges and
+effective NET_ADMIN, NET_RAW and SYS_ADMIN, as well as Ubuntu, x86_64, kernel,
+memory, disk, Docker reachability and broker type, Containerlab version,
+management and transit conflicts, required pins, and readable/writable
+`/dev/ppp`. Runtime device mappings require PPP support for both profiles.
+Preflight uses kernel config, built-in module metadata, and loaded module
+evidence for bridge, veth, PPP, PPPoE, PPPoX, 802.1Q, Netfilter and IPv6. It
+also reports traffic control evidence. Module availability and later-stage
+capability checks do not establish protocol readiness.
+
+On the authorized VM, `make preflight PROBE=1` adds a bounded temporary
+namespace probe for veth, bridge, IPv6 and nftables. The namespace and
+objects disappear when the process exits. Preflight uses no sudo, sysctl
+changes or explicit module loads. Containerlab deploy requires root and
+an approved named lab on the local Docker socket.
+
+## Version gates
+
+- The image gate requires a verified Ubuntu amd64 manifest, Ubuntu apt
+  snapshot, package groups, and Accel-PPP and odhcp6c archives.
+- The bootstrap gate requires signed snapshot evidence, host package
+  verification, and a verified Containerlab archive.
+- Deploy requires verified image inputs, matching local image IDs, the
+  expected Containerlab version, and capability and conflict checks.
+- The future full-service release gate additionally checks the separately
+  tracked service pins, including FreeRADIUS, PostgreSQL, and monitoring.
+
+The current package gates are blocked by missing verification of Ubuntu's
+dated snapshot. The cloud executor also lacks rootful Docker, namespace
+privilege, and `/dev/ppp`. Consult [versions.lock](../../versions.lock) for exact pins.

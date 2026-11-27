@@ -3,17 +3,17 @@
 | Stage | Scope | Implementation status |
 | --- | --- | --- |
 | 01 | Repository standards, architecture, inventory, IPAM, canonical rendering, and CI | Implemented |
-| 02 | Verify Ubuntu runtime prerequisites and pin images, then build and test a minimal Containerlab topology | NOT RUN |
+| 02 | Container images, generated topology, host preflight, and lifecycle automation | Code implemented. Live validation BLOCKED. |
 | 03 | Implement bridged access, C-VLAN isolation, QinQ trunks, and aggregation | NOT RUN |
 | 04 | Bring up CPE PPPoE and Accel-PPP session termination | NOT RUN |
 | 05 | Integrate FreeRADIUS and PostgreSQL authentication, subscriber profiles, and accounting | NOT RUN |
 | 06 | Implement deterministic IPv4 CGNAT, port maps, and return routing | NOT RUN |
 | 07 | Implement IPv6CP, DHCPv6-PD, routed delegations, and subscriber LAN advertisements | NOT RUN |
-| 08 | Integrate dual-stack FRRouting eBGP and the simulated upstream domain | NOT RUN |
-| 09 | Enforce subscriber QoS and verify rate profiles with traffic | NOT RUN |
-| 10 | Add metrics, dashboards, and protocol capture procedures | NOT RUN |
-| 11 | Validate smoke and full profiles, opt-in scale scenarios, and controlled recovery | NOT RUN |
-| 12 | Verify repeatable builds, security, release evidence, and operational documentation | NOT RUN |
+| 08 | Routing, BGP, and QoS, including FRRouting eBGP and rate-policy verification | NOT RUN |
+| 09 | Security and resilience, including policy enforcement and controlled recovery | NOT RUN |
+| 10 | Monitoring and logging, including metrics, dashboards, and protocol captures | NOT RUN |
+| 11 | Automated validation and CI/CD, including smoke, full, and opt-in scale scenarios | NOT RUN |
+| 12 | Release and deployment, including repeatable builds, release evidence, and operational documentation | NOT RUN |
 
 Before Stage 02, obtain an isolated Ubuntu 24.04 LTS x86_64 host or VM
 with the Docker and Containerlab privileges required for its network

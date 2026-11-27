@@ -21,3 +21,26 @@ internet, AAA, and the AAA database dependency.
 Stage 02 requires the prerequisites in the [roadmap](roadmap.md). Future
 runtime validation must verify namespace and kernel capabilities before
 deploying a topology.
+
+## Stage 02
+
+The codebase includes profile generation, seven image targets, a host
+bootstrap plan, preflight, lifecycle automation and an opt-in integration
+test. Smoke renders 13 nodes and 11 links. Full renders 24 nodes and 23 links.
+Both passed validation against the pinned Containerlab 0.83.0 schema.
+All 77 unit tests passed, including 47 from Stage 01 and 30 new tests.
+Accel-PPP and odhcp6c source compilation passed on the Debian executor.
+That exercise did not build the Ubuntu images.
+
+| Acceptance | Status | Evidence |
+| --- | --- | --- |
+| C01 Image builds and metadata | BLOCKED | Signed Ubuntu snapshot and package verification are unresolved |
+| C02 Live inspect and veth state | BLOCKED | Rootful Ubuntu host and namespace permissions unavailable |
+| C03 Explanatory preflight failure | PASS | Actual cloud checks reported missing PPP support, `/dev/ppp`, and capabilities. Static simulation also passed. The namespace probe was blocked before execution. |
+| C04 Deploy/destroy/redeploy | BLOCKED | Live lifecycle prerequisites unavailable |
+| C05 IPv4 and IPv6 live isolation | BLOCKED | Requires deployed nodes to exercise routes and drop counters |
+
+Container image vulnerability scanning is **NOT RUN**. No deployment,
+protocol traffic, or live integration acceptance was verified in this cloud.
+Stage 03 requires verified Stage 02 images and a functioning, isolated smoke
+topology with the bridge, VLAN and QinQ capabilities observed on its target host.

@@ -79,3 +79,78 @@ status = "UNRESOLVED"
 iperf3_source = "https://github.com/esnet/iperf/releases"
 tcpdump_source = "https://www.tcpdump.org/"
 status = "UNRESOLVED"
+
+# The Stage 02 image and host gates have separate dependency scopes.
+[stage02.ubuntu_image]
+status = "VERIFIED"
+repository = "docker.io/library/ubuntu"
+series = "24.04"
+oci_index = "sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b"
+linux_amd64_manifest = "sha256:9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a"
+source = "https://hub.docker.com/_/ubuntu"
+
+[stage02.apt_snapshot]
+status = "UNRESOLVED"
+source = "https://snapshot.ubuntu.com/ubuntu/"
+timestamp = "20261120T000000Z"
+suites = ["noble", "noble-updates", "noble-security"]
+components = ["main", "universe"]
+# Populate with SHA-256 values of the three official, signature-verified InRelease files.
+inrelease_sha256 = {}
+reason = "The cloud proxy denies the Ubuntu Snapshot origin. The timestamp and signatures have not been verified."
+
+[stage02.host_packages]
+status = "UNRESOLVED"
+source = "https://packages.ubuntu.com/noble/"
+packages = ["docker.io", "docker-buildx", "nftables", "iproute2", "kmod", "util-linux", "ca-certificates", "curl", "gpgv", "python3", "python3-venv", "make", "bash"]
+reason = "Resolve and test host packages from the signed snapshot before enabling bootstrap."
+
+[stage02.accel_ppp]
+status = "VERIFIED"
+tag = "1.15.0"
+commit = "d80cdc61e82f7beb578f6c8232644f508ec95bb5"
+archive = "https://codeload.github.com/accel-ppp/accel-ppp/tar.gz/d80cdc61e82f7beb578f6c8232644f508ec95bb5"
+sha256 = "509c07f828cce069cd8b1d763ae43676014269007ce48dcf3bf571caf0133440"
+
+[stage02.odhcp6c]
+status = "VERIFIED"
+commit = "b6ae9ffaeb0e18e9fa3d5be62faa8d3c9f340a58"
+archive = "https://codeload.github.com/openwrt/odhcp6c/tar.gz/b6ae9ffaeb0e18e9fa3d5be62faa8d3c9f340a58"
+sha256 = "a5c9bb4de1d60827092cb6b3c1b2e49d001c601b3e6771759fbf2c10101eb384"
+
+[stage02.containerlab_schema]
+status = "VERIFIED"
+commit = "fb20edd45b648cf6ae17aa2d90e5f30450bd43a1"
+url = "https://raw.githubusercontent.com/srl-labs/containerlab/fb20edd45b648cf6ae17aa2d90e5f30450bd43a1/schemas/clab.schema.json"
+sha256 = "9e47d1ade0422dfb14671715a91805fbc88c282f81e4f719a7df139c5984d536"
+
+# All binary packages below come from the same signed amd64 archive snapshot,
+# including FRRouting and the ppp package that ships pppd and its PPPoE plugin.
+[stage02.image_packages]
+status = "UNRESOLVED"
+common = ["iproute2", "iputils-ping", "tcpdump", "nftables", "tini"]
+build = ["build-essential", "cmake"]
+accel_build = ["libpcre2-dev", "libssl-dev", "linux-libc-dev"]
+accel_runtime = ["libpcre2-8-0", "libssl3t64"]
+cpe = ["ppp", "radvd", "dnsmasq"]
+router = ["frr"]
+cgnat = ["conntrack"]
+endpoint = ["iperf3"]
+reason = "Binary package candidates and their transitive dependencies are gated on the verified Ubuntu snapshot."
+
+[stage02.static_tools.shellcheck]
+version = "0.11.0"
+url = "https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz"
+member = "shellcheck-v0.11.0/shellcheck"
+sha256 = "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198"
+
+[stage02.static_tools.hadolint]
+version = "2.14.0"
+url = "https://github.com/hadolint/hadolint/releases/download/v2.14.0/hadolint-linux-x86_64"
+sha256 = "6bf226944684f56c84dd014e8b979d27425c0148f61b3bd99bcc6f39e9dc5a47"
+
+[stage02.static_tools.actionlint]
+version = "1.7.12"
+url = "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"
+member = "actionlint"
+sha256 = "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"

@@ -1,0 +1,551 @@
+"""Own one Stage 02 deployment, configure namespaces, and verify its isolation."""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import time
+import uuid
+from contextlib import contextmanager
+from ipaddress import ip_address, ip_interface, ip_network
+from pathlib import Path
+
+import yaml
+
+from automation.images import bootstrap, build, verify_images
+from automation.ipam.validate import DEFAULT_INVENTORY, InventoryError, load_inventory
+from automation.runtime import (
+    LabError,
+    clab_executable,
+    docker,
+    docker_endpoint,
+    gate,
+    inspect_networks,
+    local_docker_env,
+    occupied_names,
+    preflight,
+    run,
+)
+from automation.stage02 import IMAGE_ROLES, PROJECT, image_name, load_lock
+from automation.topology import (
+    MANAGEMENT_DEVICE,
+    PPP_ROLES,
+    PROFILES,
+    dump_yaml,
+    make_plan,
+    service_status,
+    topology,
+    validate_topology,
+)
+
+STATE_ROOT = Path("/var/lib/isp-bng-lab")
+PROJECT_LABEL = f"org.{PROJECT}.project"
+INSTANCE_LABEL = f"org.{PROJECT}.instance"
+FIREWALL = "isp_bng_baseline"
+
+
+def require(condition, message):
+    if not condition:
+        raise LabError(message)
+
+
+def require_root(action):
+    require(os.geteuid() == 0, f"{action} requires explicit execution as root on the isolated VM")
+
+
+@contextmanager
+def lab_lock():
+    STATE_ROOT.mkdir(mode=0o700, exist_ok=True)
+    state = STATE_ROOT.stat()
+    require(
+        not STATE_ROOT.is_symlink() and state.st_uid == 0 and not (state.st_mode & 0o077),
+        f"unsafe state directory permissions: {STATE_ROOT}",
+    )
+    with (STATE_ROOT / "lock").open("a", encoding="utf-8") as stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise LabError("another Stage 02 lifecycle operation is running") from exc
+        yield
+
+
+def clab(action, path, *args, **options):
+    env = {k: v for k, v in local_docker_env().items() if not k.startswith("CLAB_")}
+    return run(
+        clab_executable(),
+        action,
+        "--runtime",
+        "docker",
+        "--topo",
+        path / "lab.clab.yml",
+        *args,
+        env=env,
+        cwd=path,
+        **options,
+    )
+
+
+def gateway(plan):
+    return str(ip_network(plan["management"]).network_address + 1)
+
+
+def container_ids(plan):
+    prefix = f"clab-{plan['name']}-"
+    by_prefix = docker("ps", "-a", "--filter", f"name=^/{prefix}", "--no-trunc", "-q")
+    by_label = docker(
+        "ps", "-a", "--filter", f"label=containerlab={plan['name']}", "--no-trunc", "-q"
+    )
+    return sorted(set(by_prefix.stdout.split()) | set(by_label.stdout.split()))
+
+
+def verify_ownership(rows, plan, instance):
+    expected = {f"clab-{plan['name']}-{name}": name for name in plan["nodes"]}
+    resources = {}
+    for row in rows:
+        name = row["Name"].lstrip("/")
+        tags = row["Config"]["Labels"] or {}
+        require(
+            name in expected
+            and tags.get(PROJECT_LABEL) == PROJECT
+            and tags.get(INSTANCE_LABEL) == instance
+            and tags.get("containerlab") == plan["name"],
+            f"ownership mismatch for {name}; refusing to modify resources",
+        )
+        resources[expected[name]] = row
+    return resources
+
+
+def owned_containers(plan, instance):
+    ids = container_ids(plan)
+    rows = json.loads(docker("container", "inspect", *ids).stdout) if ids else []
+    return verify_ownership(rows, plan, instance)
+
+
+def owned_network(plan, instance):
+    rows = [row for row in inspect_networks() if row["Name"] == plan["network"]]
+    require(len(rows) <= 1, "multiple Docker networks match management name")
+    if not rows:
+        return None
+    row = rows[0]
+    labels = row["Labels"] or {}
+    require(
+        labels.get(PROJECT_LABEL) == PROJECT
+        and labels.get(INSTANCE_LABEL) == instance
+        and row["Driver"] == "bridge"
+        and row["Internal"]
+        and not row["EnableIPv6"]
+        and row["Options"].get("com.docker.network.bridge.name") == plan["bridge"]
+        and {(r["Subnet"], r.get("Gateway")) for r in row["IPAM"]["Config"]}
+        == {(plan["management"], gateway(plan))},
+        "management network ownership, addressing or isolation mismatch",
+    )
+    return row
+
+
+def save_state(path, plan, inventory, image_ids, instance):
+    path.mkdir(mode=0o700)
+    (path / "inventory.json").write_text(json.dumps(inventory), encoding="utf-8")
+    (path / "lab.clab.yml").write_text(dump_yaml(topology(plan, instance)), encoding="utf-8")
+    (path / "instance.json").write_text(
+        json.dumps({"profile": plan["profile"], "instance": instance, "image_ids": image_ids}),
+        encoding="utf-8",
+    )
+
+
+def load_state(path, profile):
+    info = json.loads((path / "instance.json").read_text())
+    instance = info["instance"]
+    require(
+        re.fullmatch(r"[0-9a-f]{32}", instance) and info["profile"] == profile,
+        "invalid deployment instance metadata",
+    )
+    inventory = load_inventory(path / "inventory.json")
+    plan = make_plan(profile, inventory)
+    validate_topology(yaml.safe_load((path / "lab.clab.yml").read_text()), plan, instance)
+    return plan, info
+
+
+def remove_instance(path, plan, instance, clab_started):
+    rows = owned_containers(plan, instance)
+    net = owned_network(plan, instance)
+    if net:
+        attachments = set(net.get("Containers") or {})
+        require(
+            attachments <= {row["Id"] for row in rows.values()},
+            "foreign attachment on management network; refusing destroy",
+        )
+    if clab_started:
+        running = [row["Id"] for row in rows.values() if row["State"]["Running"]]
+        if running:
+            docker("stop", "--timeout", "8", *running, timeout=30)
+        clab("destroy", path, "--keep-mgmt-net", "--cleanup", timeout=180, capture=False)
+    require(not owned_containers(plan, instance), "owned containers remain after cleanup")
+    if net:
+        docker("network", "rm", net["Id"])
+    shutil.rmtree(path)
+
+
+def explicit_destroy(path, plan, expected_instance=None):
+    if not path.exists():
+        require(expected_instance is None, "specified deployment instance is absent")
+        name_taken = occupied_names(plan) or any(
+            row["Name"] == plan["network"] for row in inspect_networks()
+        )
+        require(not name_taken, "matching resources lack an instance record; refusing destroy")
+        print(f"{plan['profile']}: no owned deployment to destroy")
+        return
+    saved_plan, info = load_state(path, plan["profile"])
+    require(expected_instance in (None, info["instance"]), "deployment instance changed")
+    remove_instance(path, saved_plan, info["instance"], (path / "clab-started").exists())
+    print(f"Destroyed owned {plan['profile']} instance {info['instance']}")
+
+
+def execute(row, *args, **options):
+    return docker("exec", "-i", "--user", "0:0", row["Id"], *args, **options)
+
+
+def addresses(row, interface):
+    output = execute(row, "ip", "-d", "-j", "address", "show", "dev", interface, check=False)
+    if output.returncode:
+        return None
+    return json.loads(output.stdout)[0]
+
+
+def wait_for_links(plan, rows):
+    pending = {(name, MANAGEMENT_DEVICE) for name in rows}
+    pending.update(
+        (end["node"].lower(), end["interface"])
+        for link in plan["links"]
+        for end in link["endpoints"]
+    )
+    deadline = time.monotonic() + 45
+    while pending:
+        pending = {
+            (name, interface)
+            for name, interface in pending
+            if addresses(rows[name], interface) is None
+        }
+        if pending:
+            require(time.monotonic() < deadline, f"missing veth interfaces: {sorted(pending)}")
+            time.sleep(0.5)
+
+
+def firewall_rules(plan):
+    mgmt = MANAGEMENT_DEVICE
+    return f"""
+table inet {FIREWALL} {{
+    counter mgmt4_drop {{}}
+    counter mgmt6_drop {{}}
+    chain input {{
+        type filter hook input priority filter; policy accept;
+        iifname "{mgmt}" ip saddr {gateway(plan)} drop
+        iifname "{mgmt}" ip saddr {plan["management"]} accept
+        iifname "{mgmt}" drop
+    }}
+    chain output {{
+        type filter hook output priority -150; policy accept;
+        oifname "lo" ip daddr 127.0.0.11 udp dport 53 drop
+        oifname "lo" ip daddr 127.0.0.11 tcp dport 53 drop
+        oifname "{mgmt}" ip daddr {gateway(plan)} counter name mgmt4_drop drop
+        oifname "{mgmt}" ip daddr {plan["management"]} accept
+        oifname "{mgmt}" meta nfproto ipv4 counter name mgmt4_drop drop
+        oifname "{mgmt}" meta nfproto ipv6 counter name mgmt6_drop drop
+    }}
+    chain forward {{
+        type filter hook forward priority filter; policy drop;
+    }}
+}}
+"""
+
+
+def configure(plan, rows):
+    wait_for_links(plan, rows)
+    for row in rows.values():
+        for family in ("-4", "-6"):
+            execute(row, "ip", family, "route", "flush", "default", "dev", MANAGEMENT_DEVICE)
+        execute(row, "nft", "-f", "-", input_text=firewall_rules(plan))
+    for link in plan["links"]:
+        for end in link["endpoints"]:
+            row, interface = rows[end["node"].lower()], end["interface"]
+            execute(row, "ip", "link", "set", "dev", interface, "up")
+            for value in end["addresses"]:
+                arguments = ["ip", "address", "replace", value, "dev", interface]
+                # Point-to-point inventory addresses are validated and unique per link.
+                if ip_interface(value).version == 6:
+                    arguments.append("nodad")
+                execute(row, *arguments)
+
+
+def verify_container(row, node, image_ids, plan):
+    tag = image_name(IMAGE_ROLES[node["role"]])
+    name = row["Name"]
+    host = row["HostConfig"]
+    networks = row["NetworkSettings"]["Networks"]
+    device_paths = [device["PathOnHost"] for device in host.get("Devices") or []]
+    require(
+        row["State"]["Running"] and row["Image"] == image_ids[tag],
+        f"{name}: container stopped or image ID mismatch",
+    )
+    require(
+        row["Config"]["User"] == "65534:65534"
+        and not host["Privileged"]
+        and not host.get("Binds")
+        and not host.get("PortBindings")
+        and not row.get("Mounts")
+        and not host.get("PidMode")
+        and set(host.get("CapAdd") or []) == {"NET_ADMIN"}
+        and set(networks) == {plan["network"]}
+        and device_paths == (["/dev/ppp"] if node["role"] in PPP_ROLES else []),
+        f"{name}: privileges, management attachment or mounts differ from Stage 02 policy",
+    )
+
+
+def check_interface(row, interface, expected):
+    status = addresses(row, interface)
+    require(
+        status and {"UP", "LOWER_UP"} <= set(status["flags"]),
+        f"{row['Name']}:{interface} not UP with carrier",
+    )
+    require(
+        status.get("linkinfo", {}).get("info_kind") == "veth",
+        f"{row['Name']}:{interface} is not veth",
+    )
+    actual = {
+        str(ip_interface(f"{info['local']}/{info['prefixlen']}"))
+        for info in status["addr_info"]
+        if info["scope"] == "global"
+    }
+    require(actual == set(expected), f"{row['Name']}:{interface}: addresses {actual} != {expected}")
+
+
+def ping(row, interface, address):
+    family = f"-{ip_address(address).version}"
+    return execute(
+        row, "ping", family, "-c", "2", "-W", "1", "-I", interface, address, check=False, timeout=6
+    )
+
+
+def drop_packets(row, counter):
+    data = json.loads(
+        execute(row, "nft", "-j", "list", "counter", "inet", FIREWALL, counter).stdout
+    )
+    return next(item["counter"]["packets"] for item in data["nftables"] if "counter" in item)
+
+
+def check_isolation(plan, rows):
+    internet = {
+        ip_interface(value).version: str(ip_interface(value).ip)
+        for link in plan["links"]
+        for end in link["endpoints"]
+        if end["node"] == "INTERNET-01"
+        for value in end["addresses"]
+    }
+    for name, row in rows.items():
+        rules = json.loads(execute(row, "nft", "-j", "list", "table", "inet", FIREWALL).stdout)
+        require(
+            any(
+                item.get("chain", {}).get("hook") == "forward"
+                and item["chain"].get("policy") == "drop"
+                for item in rules["nftables"]
+            ),
+            f"{name}: forwarding drop policy absent",
+        )
+        forwarding = execute(
+            row, "sysctl", "-n", "net.ipv4.ip_forward", "net.ipv6.conf.all.forwarding"
+        ).stdout.split()
+        require(forwarding == ["0", "0"], f"{name}: unexpected kernel forwarding")
+        for family in (4, 6):
+            default = json.loads(
+                execute(
+                    row, "ip", f"-{family}", "-j", "route", "show", "table", "all", "default"
+                ).stdout
+            )
+            require(not default, f"{name}: unexpected IPv{family} default route")
+    for name, node in plan["nodes"].items():
+        if node["role"] not in {"host", "cpe"}:
+            continue
+        row = rows[name]
+        # RFC documentation destinations exercise routing without generating public traffic.
+        for family, external, canary in (
+            (4, "192.0.2.123", gateway(plan)),
+            (6, "2001:db8:ffff:fffe::123", "fe80::123"),
+        ):
+            for address in (internet[family], external):
+                result = execute(row, "ip", f"-{family}", "route", "get", address, check=False)
+                require(
+                    result.returncode == 2 and "unreachable" in result.stderr.lower(),
+                    f"{name}: IPv{family} unexpectedly routes to {address} or probe failed",
+                )
+            counter = f"mgmt{family}_drop"
+            before = drop_packets(row, counter)
+            outcome = ping(row, MANAGEMENT_DEVICE, canary)
+            require(
+                outcome.returncode != 0 and drop_packets(row, counter) > before,
+                f"{name}: IPv{family} management canary did not hit the egress drop rule",
+            )
+    print("IPv4 and IPv6 isolation checked with route lookups and node-local drop counters")
+
+
+def healthcheck(path, plan, info):
+    rows = owned_containers(plan, info["instance"])
+    network = owned_network(plan, info["instance"])
+    require(rows.keys() == plan["nodes"].keys(), "container count or names differ from inventory")
+    require(
+        network and set(network["Containers"]) == {row["Id"] for row in rows.values()},
+        "management network has missing or foreign endpoints",
+    )
+    details = json.loads(clab("inspect", path, "--format", "json").stdout)
+    expected = {row["Name"].lstrip("/") for row in rows.values()}
+    require(
+        {row["name"] for row in details.get(plan["name"], [])} == expected,
+        "Containerlab inspect does not match the inventory",
+    )
+    for name, row in rows.items():
+        node = plan["nodes"][name]
+        verify_container(row, node, info["image_ids"], plan)
+        prefix = ip_network(plan["management"]).prefixlen
+        check_interface(row, MANAGEMENT_DEVICE, [f"{node['management_ip']}/{prefix}"])
+    for link in plan["links"]:
+        ends = link["endpoints"]
+        for end, peer in (ends, ends[::-1]):
+            row = rows[end["node"].lower()]
+            check_interface(row, end["interface"], end["addresses"])
+            for value in peer["addresses"]:
+                address = str(ip_interface(value).ip)
+                require(
+                    ping(row, end["interface"], address).returncode == 0,
+                    f"{link['id']}: directly connected ping to {address} failed",
+                )
+    name, first = next(iter(rows.items()))
+    for peer in plan["nodes"].values():
+        if peer["id"].lower() != name:
+            require(
+                ping(first, MANAGEMENT_DEVICE, peer["management_ip"]).returncode == 0,
+                f"management ping to {peer['id']} failed",
+            )
+    check_isolation(plan, rows)
+    for name, node in plan["nodes"].items():
+        print(f"{name}: {service_status(node['role'])}; service readiness NOT RUN")
+    print(f"{plan['profile']} topology PASS: {len(rows)} nodes, {len(plan['links'])} links")
+
+
+def deploy(path, plan, inventory):
+    require(not path.exists(), "deployment record already exists; use healthcheck or destroy")
+    gate(load_lock(), "deploy")
+    require(preflight(plan, probe=True), "preflight blocked deployment")
+    image_ids = verify_images(plan)
+    instance = uuid.uuid4().hex
+    info = {"instance": instance, "image_ids": image_ids}
+    save_state(path, plan, inventory, image_ids, instance)
+    clab_started = False
+    try:
+        docker(
+            "network",
+            "create",
+            "--driver",
+            "bridge",
+            "--internal",
+            "--ipv6=false",
+            "--opt",
+            f"com.docker.network.bridge.name={plan['bridge']}",
+            "--subnet",
+            plan["management"],
+            "--gateway",
+            gateway(plan),
+            "--label",
+            f"{PROJECT_LABEL}={PROJECT}",
+            "--label",
+            f"{INSTANCE_LABEL}={instance}",
+            plan["network"],
+        )
+        require(owned_network(plan, instance), "could not verify new management network")
+        (path / "clab-started").touch()
+        clab_started = True
+        clab("deploy", path, timeout=300, capture=False)
+        rows = owned_containers(plan, instance)
+        require(rows.keys() == plan["nodes"].keys(), "partial deployment")
+        for name, row in rows.items():
+            verify_container(row, plan["nodes"][name], image_ids, plan)
+        configure(plan, rows)
+        healthcheck(path, plan, info)
+        print(f"Deployed {plan['profile']} instance {instance}")
+    except (Exception, KeyboardInterrupt) as exc:
+        try:
+            remove_instance(path, plan, instance, clab_started)
+        except (Exception, KeyboardInterrupt) as rollback_error:
+            raise LabError(
+                f"{exc}; rollback incomplete ({rollback_error}); state kept at {path}"
+            ) from exc
+        raise
+
+
+def stop_on_signal(_signum, _frame):
+    raise KeyboardInterrupt
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "action",
+        choices=(
+            "preflight",
+            "bootstrap",
+            "build",
+            "deploy",
+            "healthcheck",
+            "destroy",
+            "release-gate",
+        ),
+    )
+    parser.add_argument("--profile", choices=PROFILES, default="smoke")
+    parser.add_argument("--apply", action="store_true", help="approve installation or lab mutation")
+    parser.add_argument("--scan", action="store_true", help="build with Trivy scanning and SBOM")
+    parser.add_argument("--probe", action="store_true", help="allow a temporary network namespace")
+    parser.add_argument("--instance", help="require this recorded ID during destroy")
+    args = parser.parse_args()
+    if args.action in {"deploy", "destroy"} and not args.apply:
+        parser.error(f"{args.action} requires explicit --apply")
+    if (
+        (args.apply and args.action not in {"deploy", "destroy", "bootstrap"})
+        or (args.scan and args.action != "build")
+        or (args.probe and args.action != "preflight")
+        or (args.instance is not None and args.action != "destroy")
+    ):
+        parser.error("option is unsupported for this action")
+    signal.signal(signal.SIGTERM, stop_on_signal)
+    try:
+        if args.action == "bootstrap":
+            bootstrap(args.apply)
+        elif args.action == "build":
+            build(args.scan)
+        elif args.action == "release-gate":
+            gate(load_lock(), "release")
+        else:
+            inventory = load_inventory(DEFAULT_INVENTORY)
+            plan = make_plan(args.profile, inventory)
+            if args.action == "preflight":
+                return 0 if preflight(plan, args.probe) else 1
+            require_root(args.action)
+            docker_endpoint()
+            with lab_lock():
+                path = STATE_ROOT / args.profile
+                if args.action == "deploy":
+                    deploy(path, plan, inventory)
+                elif args.action == "destroy":
+                    explicit_destroy(path, plan, args.instance)
+                else:
+                    saved_plan, info = load_state(path, args.profile)
+                    healthcheck(path, saved_plan, info)
+    except (LabError, InventoryError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        parser.exit(1, f"{args.action}: {exc}\n")
+    except KeyboardInterrupt:
+        parser.exit(130, f"{args.action}: interrupted\n")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
