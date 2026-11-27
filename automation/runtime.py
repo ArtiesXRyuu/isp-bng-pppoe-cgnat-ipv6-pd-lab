@@ -7,6 +7,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 from ipaddress import ip_network
 from pathlib import Path
 
@@ -371,7 +372,15 @@ def preflight(plan, probe=False):
                 "namespace probe", False, "root with CAP_SYS_ADMIN required; no probe was started"
             )
         else:
-            result = run("unshare", "--net", "--", ROOT / "scripts/namespace-probe.sh", check=False)
+            result = run(
+                "unshare",
+                "--net",
+                "--",
+                ROOT / "scripts/namespace-probe.sh",
+                sys.executable,
+                cwd=ROOT,
+                check=False,
+            )
             check(
                 "namespace probe", result.returncode == 0, (result.stderr or result.stdout).strip()
             )

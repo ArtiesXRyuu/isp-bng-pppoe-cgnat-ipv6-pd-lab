@@ -79,6 +79,12 @@ All 118 unit tests passed, including the existing 91 and 27 new Stage 03 tests.
 | L04 Negative isolation | BLOCKED | Live ingress counters and egress captures required |
 | L05 MTU boundary | BLOCKED | Live veth, VLAN and raw-send evidence required |
 
+Bidirectional hardening adds separate home and standby return-path
+fixtures, learned and unknown unicast tests, scoped ingress negatives on
+all selected ports, and both-direction MTU evidence. No live captures were
+collected in this cloud. All 141 unit tests passed, including the 118
+previous tests and 23 hardening tests.
+
 The dated Ubuntu Snapshot pins and target VM capabilities remain unresolved
 in the cloud environment. Stage 02 runtime status remains unchanged.
 PPP sessions and MTU/MRU negotiation are NOT RUN. Stage 04 requires a

@@ -575,7 +575,8 @@ def main():
     parser.add_argument("--instance", help="require this recorded ID during destroy")
     parser.add_argument("--node", help="capture node name")
     parser.add_argument("--interface", help="capture interface name")
-    parser.add_argument("--seconds", type=int, default=5, help="capture duration")
+    parser.add_argument("--seconds", type=int, default=12, help="capture activity limit")
+    parser.add_argument("--ready-timeout", type=int, default=8, help="capture startup limit")
     parser.add_argument("--count", type=int, default=128, help="maximum captured packets")
     args = parser.parse_args()
     if (
@@ -635,6 +636,11 @@ def main():
                                     rows,
                                     info["instance"],
                                     lambda: validate_access_state(path, saved_plan, info),
+                                    {
+                                        "seconds": args.seconds,
+                                        "count": args.count,
+                                        "ready_timeout": args.ready_timeout,
+                                    },
                                 )
                     else:
                         healthcheck(path, saved_plan, info)

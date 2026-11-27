@@ -104,3 +104,11 @@ checks a deployed instance. `make integration-l2 PROFILE=full APPLY=1`
 runs live capture, isolation, and MTU tests in its own lab. See the
 [access architecture](docs/architecture/l2-access.md), [generated config
 reference](configs/README.md), and [stage status](docs/status.md).
+
+
+Stage 03 hardening adds per-circuit forward PADI and reverse synthetic
+PADO evidence, separate home and standby paths, and per-circuit isolation
+and MTU tests. The runtime suite records per-profile results and writes
+pcaps beneath private instance-specific directories. See the
+[Layer 2 test plan](docs/test-plan.md#stage-03-acceptance) and
+[capture controls](docs/architecture/l2-access.md#captures-and-stage-04-contract).

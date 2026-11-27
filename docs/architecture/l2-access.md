@@ -41,6 +41,13 @@ aggregation bridge, one uplink per switch and BNG, and no bridge between
 BNGs. The planner rejects extra access fabric links. STP is disabled on
 this star. Revisit the topology before adding redundant Layer 2 links.
 
+The distributed home-BNG design differs from the original BNG-01-active,
+BNG-02-standby scenario. SUB-001–003 keep BNG-01 as home and SUB-004–006
+keep BNG-02 as home. Full exposes both terminal sets for validation, with
+the other BNG passive per subscriber. Stage 09 should revisit the original
+single-active scenario and failover implications. This stage implements
+no service failover or subscriber migration.
+
 ## Filtering and management separation
 
 The bridges use VLAN filtering, default PVID 0, and explicit membership.
@@ -81,8 +88,14 @@ header of 14 bytes produces an untagged frame of 1514 bytes without FCS,
 or 1518 with it. The C-tag and S-tag add 4 bytes each, giving 1522 without
 FCS and 1526 with FCS. Preamble and inter-frame gap are excluded. Veth
 captures omit FCS. L05 checks the 1500-byte synthetic session-format payload
-at each hop and requires the 1501-byte untagged send to fail with EMSGSIZE.
-Live PPP MTU/MRU negotiation belongs to Stage 04.
+at each hop, for every selected circuit, in both directions. It requires
+each 1501-byte untagged AF_PACKET send at the originating CPE WAN or BNG
+inner terminal to fail with EMSGSIZE before VLAN encapsulation. The
+evidence records the interface and rejection layer. AF_PACKET validates
+the source netdevice's MTU for untagged Ethernet sends. Tagged frame
+overhead on the trunk is checked independently in pcap and can be
+represented as skb VLAN metadata until the packet reaches the wire-facing
+veth. Live PPP MTU/MRU negotiation remains NOT RUN.
 
 ## Captures and Stage 04 contract
 
@@ -93,11 +106,22 @@ trunks, BNG `access0`, and BNG terminal interfaces.
 
 ```sh
 scripts/capture-l2.sh --apply --profile smoke --node agg-01 \
-  --interface access1 --seconds 5 --count 128
+  --interface access1 --seconds 5 --ready-timeout 8 --count 128
 make access-validate PROFILE=smoke
 ```
 
-Pcap and logs are written under `artifacts/`. Use `tcpdump -e -nn -r`
+Pcap and logs are written to mode-0700 instance-specific directories under
+`artifacts/`. Readiness uses a common startup deadline from the first
+launch. The controller stops captures after the traffic and drain phase,
+with a remote timeout as a backstop. Allowed bounds are 1–20 seconds
+for readiness, 1–60 seconds for activity, and 1–4096 packets per point.
+The suite checks reported packet counts, kernel drops, capture exit status,
+pcap completeness, Host-Uniq, MAC addresses, and VLAN order. Hitting a
+packet limit invalidates the capture. For a configured lab, use
+`.venv/bin/python -m automation.lifecycle test-l2 --profile full --apply`
+to run the evidence suite directly with the same timeout overrides.
+
+Use `tcpdump -e -nn -r`
 on a capture to inspect tag order. Inside an owned switch, `bridge -j vlan show`
 shows membership and `tc -s -j filter show dev <port> ingress` shows counters.
 `ip -d -j link show` shows parents, VLAN protocols and MTUs.
@@ -105,8 +129,14 @@ shows membership and `tc -s -j filter show dev <port> ingress` shows counters.
 Generate the BNG map with `make access-config PROFILE=full`. Stage 04
 may bind Accel-PPP only to interfaces marked **home** in that profile.
 Standby interfaces remain passive to prevent competing PADO responses.
-Layer 2 transport is independent of subscriber account status and no
-session migration is configured here.
+Layer 2 transport is independent of subscriber account status.
+
+The reverse suite first sends a PADI to establish the CPE's per-VLAN
+forwarding database entry. It then injects a synthetic PADO from each
+BNG terminal with the same Host-Uniq and verifies learned delivery only
+to the intended CPE. A separate unknown-unicast control first verifies an
+FDB miss, then checks flooding within the same circuit. Neither fixture
+starts a PPPoE daemon. Forward and reverse wire evidence is kept separately.
 
 ## Implementation references
 
