@@ -82,3 +82,11 @@ IPv4 peer connectivity is for later control services.
 AAA, DB, and NMS share a lifecycle-only image. A running container signifies
 only lifecycle reachability. See [ADR 0002](adr/0002-containerlab-floor.md)
 and the [lifecycle guide](deployment/lifecycle.md).
+
+## Stage 03 access fabric
+
+The access stage builds a VLAN-filtering customer bridge on each selected
+ASW and a service-VLAN-filtering star on AGG-01. BNGs terminate nested
+802.1ad and 802.1Q interfaces without starting discovery services. See the
+[access architecture](architecture/l2-access.md) for the VLAN map, fencing
+rules, tag order, MTU budget, and Stage 04 activation contract.

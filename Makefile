@@ -18,7 +18,11 @@ help:
 	  'make deploy PROFILE=smoke|full APPLY=1  Start a lab on an isolated host' \
 	  'make healthcheck PROFILE=smoke|full  Verify baseline connectivity and isolation' \
 	  'make destroy PROFILE=smoke|full APPLY=1  Remove the owned deployment' \
-	  'make integration APPLY=1  Run opt-in smoke redeployment on an isolated host'
+	  'make integration APPLY=1  Run opt-in smoke redeployment on an isolated host' \
+	  'make access-config PROFILE=smoke|full  Render access and BNG VLAN maps' \
+	  'make check-access  Validate both deterministic access plans' \
+	  'make access-validate PROFILE=smoke|full  Verify live access state' \
+	  'make integration-l2 PROFILE=smoke|full APPLY=1  Run live L01–L05 checks'
 
 lint:
 	$(PYTHON) -m ruff check .
@@ -81,3 +85,18 @@ HOST_PYTHON ?= python3
 
 resolve-dependencies:
 	$(HOST_PYTHON) -m automation.dependencies $(if $(SNAPSHOT),--snapshot "$(SNAPSHOT)") $(if $(filter 1,$(APPLY)),--apply)
+
+.PHONY: access-config check-access access-validate integration-l2
+
+access-config:
+	$(PYTHON) -m automation.render_access --profile "$(PROFILE)" --inventory "$(INVENTORY)"
+
+check-access:
+	$(PYTHON) -m automation.render_access --check --inventory "$(INVENTORY)"
+
+access-validate:
+	$(PYTHON) -m automation.lifecycle access-validate --profile "$(PROFILE)"
+
+integration-l2:
+	@[ "$(APPLY)" = 1 ] || { echo 'Layer 2 integration requires APPLY=1 on an authorized isolated host' >&2; exit 2; }
+	ISP_LAB_L2_PROFILE="$(PROFILE)" $(PYTHON) -m pytest tests/integration/test_vlan.py

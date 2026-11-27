@@ -63,3 +63,24 @@ instance ownership guards remain in place. Future bridge and QinQ setup
 can use the same scoped post-deploy path. Stage 03 will need to validate
 bridge-netfilter interactions with the existing forward-drop policy before
 changing it.
+
+## Stage 03
+
+Stage 03 code implements access plans, Linux Bridge and QinQ configuration,
+instance-scoped lifecycle integration, ingress isolation, and opt-in pcap
+and MTU validation. Smoke and full access plans passed static verification.
+All 118 unit tests passed, including the existing 91 and 27 new Stage 03 tests.
+
+| Acceptance | Status | Blocker |
+| --- | --- | --- |
+| L01 Bridge and VLAN membership | BLOCKED | Live namespace and bridge inspection required |
+| L02 SUB-001 QinQ forwarding | BLOCKED | Live access fabric and captures required |
+| L03 SUB-004 QinQ forwarding | BLOCKED | Live full profile and captures required |
+| L04 Negative isolation | BLOCKED | Live ingress counters and egress captures required |
+| L05 MTU boundary | BLOCKED | Live veth, VLAN and raw-send evidence required |
+
+The dated Ubuntu Snapshot pins and target VM capabilities remain unresolved
+in the cloud environment. Stage 02 runtime status remains unchanged.
+PPP sessions and MTU/MRU negotiation are NOT RUN. Stage 04 requires a
+verified Stage 02 build and runtime, Stage 03 smoke and full L2 evidence,
+and the home-only Accel-PPP binding contract.

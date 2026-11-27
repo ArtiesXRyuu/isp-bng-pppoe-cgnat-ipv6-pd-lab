@@ -16,8 +16,11 @@ from pathlib import Path
 
 import yaml
 
+from automation.access import configure_access, verify_access
 from automation.images import bootstrap, build, verify_images
 from automation.ipam.validate import DEFAULT_INVENTORY, InventoryError, load_inventory
+from automation.lab_namespace import namespace_run
+from automation.render_access import make_access_plan
 from automation.runtime import (
     LabError,
     clab_executable,
@@ -400,6 +403,51 @@ def check_isolation(plan, rows):
     print("IPv4 and IPv6 isolation checked with route lookups and node-local drop counters")
 
 
+def access_context(path, plan, info):
+    inventory = load_inventory(path / "inventory.json")
+    access = make_access_plan(plan["profile"], inventory)
+    rows = owned_containers(plan, info["instance"])
+    require(rows.keys() == plan["nodes"].keys(), "incomplete deployment for access configuration")
+    network = owned_network(plan, info["instance"])
+    require(
+        network and set(network["Containers"]) == {row["Id"] for row in rows.values()},
+        "access setup requires the owned management network without foreign attachments",
+    )
+    for name, row in rows.items():
+        verify_container(row, plan["nodes"][name], info["image_ids"], plan)
+
+    def exec_for(name):
+        row = rows[name]
+
+        def exec_node(command, *args):
+            if command.startswith("namespace:"):
+                return namespace_run(row, command.removeprefix("namespace:"), *args)
+            return execute(row, command, *args)
+
+        return exec_node
+
+    return access, rows, exec_for
+
+
+def apply_access(path, plan, info):
+    access, rows, exec_for = access_context(path, plan, info)
+    occupants = {item["cpe"] for item in access["circuits"]}
+    occupants |= set(access["switches"]) | set(access["bngs"]) | {access["aggregation"]["node"]}
+    for name in sorted(occupants):
+        verify_exec_capability(rows[name])
+    configure_access(path, access, exec_for)
+
+
+def validate_access_state(path, plan, info):
+    require(
+        (path / "access-stage03").read_text() == "configured\n",
+        "access has not been configured for this deployment",
+    )
+    access, rows, exec_for = access_context(path, plan, info)
+    verify_access(access, exec_for)
+    return access, rows
+
+
 def healthcheck(path, plan, info):
     rows = owned_containers(plan, info["instance"])
     network = owned_network(plan, info["instance"])
@@ -438,6 +486,10 @@ def healthcheck(path, plan, info):
                 f"management ping to {peer['id']} failed",
             )
     check_isolation(plan, rows)
+    if (path / "access-stage03").exists():
+        validate_access_state(path, plan, info)
+    else:
+        print("Stage 03 access state NOT RUN for this existing Stage 02 instance")
     for name, node in plan["nodes"].items():
         print(f"{name}: {service_status(node['role'])}; service readiness NOT RUN")
     print(f"{plan['profile']} topology PASS: {len(rows)} nodes, {len(plan['links'])} links")
@@ -481,6 +533,7 @@ def deploy(path, plan, inventory):
         for name, row in rows.items():
             verify_container(row, plan["nodes"][name], image_ids, plan)
         configure(plan, rows)
+        apply_access(path, plan, info)
         healthcheck(path, plan, info)
         print(f"Deployed {plan['profile']} instance {instance}")
     except (Exception, KeyboardInterrupt) as exc:
@@ -507,6 +560,10 @@ def main():
             "build",
             "deploy",
             "healthcheck",
+            "configure-access",
+            "access-validate",
+            "capture-l2",
+            "test-l2",
             "destroy",
             "release-gate",
         ),
@@ -516,14 +573,26 @@ def main():
     parser.add_argument("--scan", action="store_true", help="build with Trivy scanning and SBOM")
     parser.add_argument("--probe", action="store_true", help="allow a temporary network namespace")
     parser.add_argument("--instance", help="require this recorded ID during destroy")
+    parser.add_argument("--node", help="capture node name")
+    parser.add_argument("--interface", help="capture interface name")
+    parser.add_argument("--seconds", type=int, default=5, help="capture duration")
+    parser.add_argument("--count", type=int, default=128, help="maximum captured packets")
     args = parser.parse_args()
-    if args.action in {"deploy", "destroy"} and not args.apply:
+    if (
+        args.action in {"deploy", "destroy", "configure-access", "capture-l2", "test-l2"}
+        and not args.apply
+    ):
         parser.error(f"{args.action} requires explicit --apply")
     if (
-        (args.apply and args.action not in {"deploy", "destroy", "bootstrap"})
+        (
+            args.apply
+            and args.action
+            not in {"deploy", "destroy", "bootstrap", "configure-access", "capture-l2", "test-l2"}
+        )
         or (args.scan and args.action != "build")
         or (args.probe and args.action != "preflight")
         or (args.instance is not None and args.action != "destroy")
+        or ((args.node or args.interface) and args.action != "capture-l2")
     ):
         parser.error("option is unsupported for this action")
     signal.signal(signal.SIGTERM, stop_on_signal)
@@ -549,7 +618,26 @@ def main():
                     explicit_destroy(path, plan, args.instance)
                 else:
                     saved_plan, info = load_state(path, args.profile)
-                    healthcheck(path, saved_plan, info)
+                    if args.action == "configure-access":
+                        apply_access(path, saved_plan, info)
+                    elif args.action in {"access-validate", "capture-l2", "test-l2"}:
+                        access, rows = validate_access_state(path, saved_plan, info)
+                        if args.action == "access-validate":
+                            print("L01 PASS: runtime bridge, VLAN, ingress and MTU state verified")
+                        else:
+                            from automation.l2_evidence import capture_one, exercise
+
+                            if args.action == "capture-l2":
+                                capture_one(access, rows, info["instance"], args)
+                            else:
+                                exercise(
+                                    access,
+                                    rows,
+                                    info["instance"],
+                                    lambda: validate_access_state(path, saved_plan, info),
+                                )
+                    else:
+                        healthcheck(path, saved_plan, info)
     except (LabError, InventoryError, OSError, ValueError, subprocess.SubprocessError) as exc:
         parser.exit(1, f"{args.action}: {exc}\n")
     except KeyboardInterrupt:

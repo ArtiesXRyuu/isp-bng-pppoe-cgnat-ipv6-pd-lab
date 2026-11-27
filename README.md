@@ -85,3 +85,22 @@ provenance. The [lifecycle guide](docs/deployment/lifecycle.md) covers deploy,
 healthcheck, destruction and opt-in integration. Review the [stage status](docs/status.md)
 for what was tested. Stage 02 provides baseline connectivity and isolation
 checks. Live deployment and future protocol services remain unverified.
+
+## Stage 03 subscriber access
+
+Stage 03 renders untagged customer ports, VLAN-filtering bridges, and
+S/C-tag allow-lists for the selected profile. Full includes home and passive
+standby BNG termination maps. Stage 03 runtime validation is blocked in the
+current cloud environment.
+
+```sh
+make access-config PROFILE=smoke
+make access-config PROFILE=full
+make check-access
+```
+
+On a verified, isolated Ubuntu VM, `make access-validate PROFILE=smoke`
+checks a deployed instance. `make integration-l2 PROFILE=full APPLY=1`
+runs live capture, isolation, and MTU tests in its own lab. See the
+[access architecture](docs/architecture/l2-access.md), [generated config
+reference](configs/README.md), and [stage status](docs/status.md).

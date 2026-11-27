@@ -25,7 +25,11 @@ FEATURES = {
     "ppp_generic": ("PPP", "ppp_generic", "device"),
     "pppox": ("PPPOE", "pppox", "device"),
     "pppoe": ("PPPOE", "pppoe", "device"),
-    "8021q": ("VLAN_8021Q", "8021q", "later"),
+    "8021q/802.1ad": ("VLAN_8021Q", "8021q", "basic"),
+    "tc clsact": ("NET_SCH_INGRESS", "sch_ingress", "basic"),
+    "tc flower": ("NET_CLS_FLOWER", "cls_flower", "basic"),
+    "tc matchall": ("NET_CLS_MATCHALL", "cls_matchall", "basic"),
+    "tc gact": ("NET_ACT_GACT", "act_gact", "basic"),
     "nf_conntrack": ("NF_CONNTRACK", "nf_conntrack", "later"),
     "nf_nat": ("NF_NAT", "nf_nat", "later"),
     "Traffic Control": ("NET_SCHED", None, "later"),
@@ -350,6 +354,7 @@ def preflight(plan, probe=False):
         else:
             print(f"LATER {name}: {evidence}", flush=True)
     operations = (
+        ("Stage 03 tooling", access_host_tools),
         ("Docker", docker_endpoint),
         ("Containerlab version", clab_version),
         ("runtime pins", lambda: gate(lock, "deploy") or "verified Stage 02 image pins"),
@@ -373,6 +378,15 @@ def preflight(plan, probe=False):
     else:
         print("NOT RUN namespace probe (observational mode; use --probe explicitly)", flush=True)
     return not failures
+
+
+def access_host_tools():
+    missing = [
+        name for name in ("ip", "bridge", "tc", "nsenter", "sysctl") if not shutil.which(name)
+    ]
+    if missing:
+        raise LabError(f"missing access networking tools: {', '.join(missing)}")
+    return "ip/bridge/tc/nsenter/sysctl available; planned MTUs 1500/1504/1508"
 
 
 def clab_version():

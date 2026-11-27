@@ -49,3 +49,18 @@ gate is recorded as FAIL.
 Treat signed archive and package verification, build success, live lifecycle,
 and image vulnerability scanning as distinct outcomes. Verifying the live
 archive cannot clear the selected dated-snapshot gate.
+
+## Stage 03 acceptance
+
+| Check | Required live evidence |
+| --- | --- |
+| L01 | JSON inspection of bridge protocol, ports, PVID, tagging, VLAN parents, ingress filters, management separation and MTUs for both profiles |
+| L02 | SUB-001 untagged PADI capture, captures with S2001/C101 on every trunk, decapsulated terminal capture, and equivalent checks for selected ASW-01 subscribers |
+| L03 | Full-only SUB-004 PADI on S2002/C104 and the BNG terminal, with equivalent checks for SUB-005 and SUB-006 |
+| L04 | Positive delivery controls, injected malformed/tagged/impersonation fixture captures, ingress drop counter deltas, and no cross-subscriber or management copies |
+| L05 | 1500-byte PPPoE-format Ethernet payload with correct tags and lengths, and an explicit oversized send failure |
+
+Run the smoke and full opt-in targets separately on an authorized runtime.
+Smoke records L03 as NOT RUN. A timeout without packet control and drop
+evidence does not satisfy isolation. The fixtures generate synthetic frames
+without opening PPP sessions or negotiating MTU/MRU.

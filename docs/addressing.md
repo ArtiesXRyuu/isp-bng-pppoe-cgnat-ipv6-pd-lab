@@ -65,3 +65,10 @@ one account. Accounting events belong to runtime data.
 Fixture designs cover an active account with a runtime-generated credential
 (accept), an active account with an invalid credential (reject), and a
 suspended account with a runtime-generated credential (reject).
+
+## Access links
+
+Stage 03 introduces no new IP addresses. The access bridges, CPE WANs,
+trunks, and BNG VLAN termination interfaces are unnumbered. Management,
+subscriber LAN, and transit addressing remain in the central inventory.
+The [access architecture](architecture/l2-access.md) describes the Layer 2 map.
