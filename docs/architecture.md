@@ -112,3 +112,8 @@ matrix](operations/aaa.md) and [accounting contract](operations/accounting.md).
 The [NAT444 architecture](architecture/nat444.md) defines the CPE and CGN
 translation points, provider routes, subscriber grants, and segregation
 from the management network.
+
+## Stage 07 native IPv6
+
+The [dual-stack architecture](architecture/dual-stack.md) describes
+the unchanged IPv4 NAT444 path and separate native IPv6 forwarding.

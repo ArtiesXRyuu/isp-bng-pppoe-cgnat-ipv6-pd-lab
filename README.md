@@ -177,3 +177,10 @@ checking the exact PPP device, accounting Class, and collector state.
 Quarantined addresses are reevaluated automatically. Trace requires sealed
 generation evidence and full interval containment. See the
 [Stage 06 hardening status](docs/status.md#stage-06-hardening).
+
+## Stage 07 native IPv6
+
+Stage 07 adds IPv6CP, dynamic DHCPv6-PD, LAN SLAAC and native routing on
+the existing PPPoE deployment. See the [dual-stack architecture](docs/architecture/dual-stack.md)
+and [operating guide](docs/operations/ipv6-prefix-delegation.md). Static
+validation uses `make check-ipv6 check-ipv6-routes`.

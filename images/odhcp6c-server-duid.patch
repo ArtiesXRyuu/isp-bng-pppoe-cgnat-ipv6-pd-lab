@@ -1,0 +1,14 @@
+--- a/src/script.c
++++ b/src/script.c
+@@ -466,0 +467,11 @@
++		/* Export the selected server DUID without the option header. */
++		size_t duid_len;
++		const uint8_t *duid = odhcp6c_get_state(STATE_SERVER_ID, &duid_len);
++		if (duid_len > 4 && duid_len <= 132) {
++			char text[257];
++			for (size_t i = 4; i < duid_len; ++i)
++				snprintf(text + 2 * (i - 4), 3, "%02x", duid[i]);
++			setenv("SERVER_DUID", text, 1);
++		} else {
++			unsetenv("SERVER_DUID");
++		}

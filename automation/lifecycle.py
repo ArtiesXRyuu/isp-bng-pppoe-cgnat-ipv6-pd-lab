@@ -203,6 +203,10 @@ def remove_instance(path, plan, instance, clab_started):
             "foreign attachment on management network; refusing destroy",
         )
     if clab_started:
+        if (path / "ipv6.json").exists():
+            from automation.cgnat_reconcile import stop
+
+            stop(instance, "ipv6")
         if plan.get("cgnat") and (path / "cgnat.json").exists():
             from automation.cgnat_reconcile import stop
 
@@ -408,7 +412,7 @@ def drop_packets(row, counter):
     return next(item["counter"]["packets"] for item in data["nftables"] if "counter" in item)
 
 
-def check_isolation(plan, rows, fixture=None, cgnat=None):
+def check_isolation(plan, rows, fixture=None, cgnat=None, ipv6=None):
     internet = {
         ip_interface(value).version: str(ip_interface(value).ip)
         for link in plan["links"]
@@ -437,8 +441,9 @@ def check_isolation(plan, rows, fixture=None, cgnat=None):
         enabled = fixture is not None
         cpe = enabled and plan["nodes"][name]["role"] == "cpe"
         provider = cgnat is not None and name in cgnat.nodes
+        v6_forward = ipv6 and (name in ipv6.providers or cpe and name in ipv6.forwarders)
         require(
-            forwarding == ["1" if cpe or provider else "0", "0"],
+            forwarding == ["1" if cpe or provider else "0", "1" if v6_forward else "0"],
             f"{name}: unexpected kernel forwarding",
         )
         for family in (4, 6):
@@ -449,6 +454,9 @@ def check_isolation(plan, rows, fixture=None, cgnat=None):
             )
             if cgnat and family == 4 and (provider or name == "internet-01"):
                 continue  # Stage 06 validates all provider routing tables independently.
+            if family == 6 and ipv6:
+                ipv6.guard_defaults(name, default)
+                continue
             if fixture:
                 from automation.pppoe import guard_defaults
 
@@ -468,7 +476,8 @@ def check_isolation(plan, rows, fixture=None, cgnat=None):
         ):
             # Stage 04 intentionally installs IPv4 defaults. Its peer-only nftables
             # policy, rather than route absence, denies forwarded external traffic.
-            for address in () if fixture and family == 4 else (internet[family], external):
+            planned_default = fixture and family == 4 or ipv6 and family == 6
+            for address in () if planned_default else (internet[family], external):
                 result = execute(row, "ip", f"-{family}", "route", "get", address, check=False)
                 require(
                     result.returncode == 2 and "unreachable" in result.stderr.lower(),
@@ -581,12 +590,13 @@ def healthcheck(path, plan, info):
         print("AAA readiness:", json.dumps(aaa_status))
         require(aaa_status["ready"], "AAA or database readiness failed")
     cgnat = None
+    cgn_ready = True
+    native_configured = (path / "ipv6.json").exists()
     if (path / "cgnat.json").exists():
-        cgnat = cgnat_context(path, plan, info, rows, aaa).configured()
-        status = cgnat.status()
-        print("CGNAT readiness:", json.dumps(status))
-        require(
-            all(
+        try:
+            cgnat = cgnat_context(path, plan, info, rows, aaa).configured()
+            status = cgnat.status()
+            cgn_ready = all(
                 status[key]
                 for key in (
                     "collector",
@@ -595,15 +605,27 @@ def healthcheck(path, plan, info):
                     "leases_verified",
                     "reconciler",
                 )
-            ),
-            "CGNAT is degraded",
-        )
+            )
+        except (LabError, OSError, ValueError, KeyError, subprocess.SubprocessError):
+            if not native_configured:
+                raise
+            cgn_ready, status = False, {"ready": False, "detail": "CGNAT runtime query failed"}
+        print("CGNAT readiness:", json.dumps(status))
+        if not native_configured:
+            require(cgn_ready, "CGNAT is degraded")
     fixture = None
     if (path / "pppoe.json").exists():
         from automation.pppoe import Fixture
 
         fixture = Fixture(path, plan["profile"], rows, execute, docker, aaa=aaa, cgnat=cgnat)
-    check_isolation(plan, rows, fixture, cgnat)
+    ipv6 = None
+    if native_configured:
+        ipv6 = ipv6_context(path, plan, info, rows, aaa)
+        native = ipv6.status(fixture, probe=True)
+        print("Native IPv6 readiness:", json.dumps(native))
+        require(native["ready"], "Native IPv6 is degraded")
+        require(cgn_ready, "CGNAT is degraded")
+    check_isolation(plan, rows, fixture, cgnat, ipv6)
     if fixture:
         status = fixture.status()
         print(
@@ -642,6 +664,49 @@ def cgnat_context(path, plan, info, rows, aaa):
     for name, row in rows.items():
         verify_container(row, plan["nodes"][name], info["image_ids"], plan)
     return CGNAT(path, plan["profile"], info["instance"], rows, execute, docker, aaa)
+
+
+def ipv6_context(path, plan, info, rows, aaa):
+    from automation.ipv6_pd import IPv6PD
+
+    require(
+        plan.get("cgnat") and set(rows) == set(plan["nodes"]),
+        "Stage 07 requires the owned dual-stack topology",
+    )
+    for name, row in rows.items():
+        verify_container(row, plan["nodes"][name], info["image_ids"], plan)
+    return IPv6PD(path, plan, info, rows, execute, docker, aaa)
+
+
+def handle_ipv6(path, plan, info, args):
+    from automation.aaa import AAA
+    from automation.cgnat_reconcile import start
+    from automation.ipv6_accounting import lookup
+    from automation.nat_trace import utc_timestamp
+    from automation.pppoe import Fixture
+
+    _, rows = validate_access_state(path, plan, info)
+    aaa = AAA(path, args.profile, info["instance"], rows, execute, docker)
+    ipv6 = ipv6_context(path, plan, info, rows, aaa)
+    if args.action == "configure-ipv6":
+        cgnat_context(path, plan, info, rows, aaa).configured()
+        require(verify_images(plan) == info["image_ids"], "IPv6 image mismatch")
+        try:
+            ipv6.configure()
+            start(args.profile, info["instance"], "ipv6")
+        except (Exception, KeyboardInterrupt):
+            if ipv6.meta.exists():
+                remove_instance(path, plan, info["instance"], True)
+            raise
+        return
+    if args.action == "pd-lookup":
+        result = lookup(aaa.db, info["instance"], args.prefix, utc_timestamp(args.at))
+    else:
+        fixture = Fixture(path, plan["profile"], rows, execute, docker, aaa=aaa)
+        result = ipv6.status(fixture, probe=args.action == "ipv6-status")
+    print(json.dumps(result, indent=2))
+    if args.action == "ipv6-status":
+        require(result["ready"], "IPv6 service or subscriber state is degraded")
 
 
 def handle_cgnat(path, plan, info, args):
@@ -802,6 +867,11 @@ def main():
             "pppoe-capture",
             "pppoe-test",
             "configure-cgnat",
+            "configure-ipv6",
+            "ipv6-cycle",
+            "ipv6-status",
+            "pd-status",
+            "pd-lookup",
             "cgnat-sync",
             "cgnat-cycle",
             "cgnat-status",
@@ -817,6 +887,8 @@ def main():
     parser.add_argument("--probe", action="store_true", help="allow a temporary network namespace")
     parser.add_argument("--instance", help="require this recorded deployment ID")
     parser.add_argument("--cgnat", action="store_true", help="enable Stage 06 on deployment")
+    parser.add_argument("--ipv6", action="store_true", help="check Stage 07 preflight")
+    parser.add_argument("--prefix", help="delegated /56 for pd-lookup")
     parser.add_argument("--external")
     parser.add_argument("--port", type=int)
     parser.add_argument("--protocol", choices=("tcp", "udp"))
@@ -860,6 +932,8 @@ def main():
         "pppoe-capture",
         "pppoe-test",
         "configure-cgnat",
+        "configure-ipv6",
+        "ipv6-cycle",
         "cgnat-sync",
         "cgnat-cycle",
     }
@@ -894,18 +968,35 @@ def main():
     if args.retain_raw and args.action != "pppoe-capture":
         parser.error("--retain-raw requires pppoe-capture")
     tracing = (args.external, args.port, args.protocol, args.at)
+    if args.action == "pd-lookup":
+        if args.prefix is None or args.at is None:
+            parser.error("pd-lookup requires --prefix and --at")
+    elif args.prefix is not None:
+        parser.error("--prefix requires pd-lookup")
     if args.action == "nat-trace":
         if any(value is None for value in (*tracing, args.instance)):
             parser.error("nat-trace requires --external, --port, --protocol, --at and --instance")
-    elif any(value is not None for value in (*tracing, args.mapping_version, args.generation)):
+    elif any(
+        value is not None
+        for value in (
+            args.external,
+            args.port,
+            args.protocol,
+            args.at if args.action != "pd-lookup" else None,
+            args.mapping_version,
+            args.generation,
+        )
+    ):
         parser.error("trace options require nat-trace")
     if (
         (args.apply and args.action not in mutations | {"bootstrap"})
         or (args.scan and args.action != "build")
         or (args.probe and args.action != "preflight")
         or (
-            args.instance is not None and args.action not in {"destroy", "nat-trace", "cgnat-cycle"}
+            args.instance is not None
+            and args.action not in {"destroy", "nat-trace", "cgnat-cycle", "ipv6-cycle"}
         )
+        or (args.ipv6 and args.action != "preflight")
         or (args.cgnat and args.action not in {"deploy", "preflight"})
         or ((args.node or args.interface) and args.action != "capture-l2")
     ):
@@ -921,8 +1012,14 @@ def main():
         else:
             inventory = load_inventory(DEFAULT_INVENTORY)
             plan = make_plan(args.profile, inventory)
-            if args.cgnat:
+            if args.cgnat or args.ipv6:
                 plan["cgnat"] = True
+            if args.ipv6:
+                from automation.render_ipv6 import render
+
+                render(args.profile, inventory)
+                plan["ipv6"] = True
+                print("Stage 07 IPv6 plan checked. Owned-node protocol probes run during setup.")
             if args.action == "preflight":
                 if args.cgnat:
                     from automation.render_cgnat import render
@@ -942,14 +1039,14 @@ def main():
             require_root(args.action)
             docker_endpoint()
             path = STATE_ROOT / args.profile
-            if args.action == "cgnat-cycle":
+            if args.action in {"cgnat-cycle", "ipv6-cycle"}:
                 from automation.cgnat_reconcile import cycle
 
                 require(
                     re.fullmatch(r"[0-9a-f]{32}", args.instance or ""),
-                    "cgnat-cycle requires its owned instance ID",
+                    "reconciliation requires its owned instance ID",
                 )
-                cycle(path, args.instance)
+                cycle(path, args.instance, args.action.removesuffix("-cycle"))
                 return 0
             with lab_lock(wait=8 if (path / "cgnat.json").is_file() else 0):
                 if args.action == "deploy":
@@ -958,7 +1055,9 @@ def main():
                     explicit_destroy(path, plan, args.instance)
                 else:
                     saved_plan, info = load_state(path, args.profile)
-                    if args.action in {
+                    if args.action in {"configure-ipv6", "ipv6-status", "pd-status", "pd-lookup"}:
+                        handle_ipv6(path, saved_plan, info, args)
+                    elif args.action in {
                         "configure-cgnat",
                         "cgnat-sync",
                         "cgnat-status",

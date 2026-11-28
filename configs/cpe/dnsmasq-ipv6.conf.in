@@ -1,0 +1,6 @@
+no-resolv
+no-hosts
+strict-order
+bind-interfaces
+listen-address=$gateway
+server=$simulator

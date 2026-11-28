@@ -19,6 +19,7 @@ ICMP_PAYLOAD = PPP_IP_MTU - 28
 RUN_DIR = "/run/isp-pppoe"
 BNG_BINARY = "/opt/accel-ppp/sbin/accel-pppd"
 MODULE_DIR = "/opt/accel-ppp/lib/accel-ppp"
+IPV6_MODULES = ("ipv6pool", "ipv6_nd", "ipv6_dhcp")
 MODULES = ("log_file", "pppoe", "auth_chap_md5", "auth_pap", "radius", "shaper", "ippool")
 
 
@@ -85,7 +86,13 @@ def pppoe_plan(profile, inventory):
 
 
 def bng_config(
-    bng, pap=False, pool_cap=None, *, radius_key="@INSTANCE_RADIUS@", dae_key="@INSTANCE_DAE@"
+    bng,
+    pap=False,
+    pool_cap=None,
+    *,
+    radius_key="@INSTANCE_RADIUS@",
+    dae_key="@INSTANCE_DAE@",
+    ipv6_pool=None,
 ):
     tail = bng["end"] if pool_cap is None else str(IPv4Address(bng["start"]) + pool_cap - 1)
     if not IPv4Address(bng["start"]) <= IPv4Address(tail) <= IPv4Address(bng["end"]):
@@ -105,11 +112,32 @@ def bng_config(
         aaa=bng["aaa"],
         radius_key=radius_key,
         dae_key=dae_key,
+        ipv6_modules="\n".join(IPV6_MODULES) + "\n" if ipv6_pool else "",
+        ipv6_ppp=(
+            "ipv6=allow\nipv6-intf-id=0:0:0:1\nipv6-accept-peer-intf-id=1"
+            if ipv6_pool
+            else "ipv6=deny"
+        ),
+        ipv6_config=(
+            template("bng/ipv6-pool.conf.in", pool=ipv6_pool)
+            + "\n"
+            + template("bng/ipv6-dhcp.conf.in", server=bng["ac"].split("-")[-1])
+            if ipv6_pool
+            else ""
+        ),
     )
 
 
 def cpe_config(
-    circuit, bng, generation="render-only", *, service=SERVICE, user=None, pap=False, once=False
+    circuit,
+    bng,
+    generation="render-only",
+    *,
+    service=SERVICE,
+    user=None,
+    pap=False,
+    once=False,
+    ipv6=False,
 ):
     return template(
         "cpe/peers/subscriber.in",
@@ -119,6 +147,9 @@ def cpe_config(
         subscriber=user or circuit["subscriber"],
         hostuniq=generation if generation != "render-only" else "000000000000000000000000",
         generation=generation,
+        ipv6_options=(
+            f"ipv6 ::{int(circuit['subscriber'].split('-')[-1]) + 16:x},::1" if ipv6 else "noipv6"
+        ),
         auth_options="refuse-chap" if pap else "refuse-pap",
         retry_options="nopersist\nmaxfail 1" if once else "persist\nholdoff 3\nmaxfail 2",
     )

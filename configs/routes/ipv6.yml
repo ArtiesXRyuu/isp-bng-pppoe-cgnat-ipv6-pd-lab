@@ -1,0 +1,5 @@
+# Additional native paths beyond the inventory's BNG defaults and EDGE pool routes.
+transit:
+  - [EDGE-01, UPSTREAM-01, edge-upstream, simulator]
+  - [UPSTREAM-01, EDGE-01, edge-upstream, delegation]
+  - [INTERNET-01, UPSTREAM-01, upstream-internet, delegation]

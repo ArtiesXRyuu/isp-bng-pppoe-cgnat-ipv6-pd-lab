@@ -20,7 +20,7 @@ from automation.ipv4_routes import ROUTE_PROTOCOL, Route, validate_active_route
 from automation.lab_namespace import namespace_run
 from automation.nat_allocator.allocator import VERSION
 from automation.nat_events import atomic_json
-from automation.pppoe import poll, require
+from automation.pppoe import device_group, poll, require
 from automation.render_cgnat import EVIDENCE_DIR, LEASE_SECONDS, MARK_MASK, TABLE, render
 from automation.runtime import LabError
 from automation.stage02 import ROOT
@@ -92,14 +92,14 @@ def same_generation(first, second):
     )
 
 
-def scoped_delete(execute, filters):
+def scoped_delete(execute, filters, *, family="ipv4"):
     command = ("env", "LC_ALL=C", "conntrack")
-    deleted = execute(*command, "-D", "-f", "ipv4", *filters, check=False)
+    deleted = execute(*command, "-D", "-f", family, *filters, check=False)
     require(
         deleted.returncode == 0 or deleted.returncode == 1 and EMPTY_DELETE.search(deleted.stderr),
         "scoped conntrack deletion failed",
     )
-    remaining = execute(*command, "-L", "-f", "ipv4", *filters)
+    remaining = execute(*command, "-L", "-f", family, *filters)
     require(not remaining.stdout.strip(), "scoped conntrack entries remain")
 
 
@@ -194,6 +194,11 @@ def firewall_signature(document, rendered):
                 "unexpected CGNAT rule table",
             )
             rules[rule["chain"]].append(rule["expr"])
+    if rules.get("forward"):
+        from automation.render_ipv6 import V6_JUMP
+
+        if rules["forward"][0] == V6_JUMP:
+            rules["forward"] = rules["forward"][1:]
     require(
         chains.keys() == expected.keys()
         and all(len(rules[name]) == count for name, count in expected.items()),
@@ -546,7 +551,7 @@ class CGNAT:
                 "cgnat_ppp": (
                     "set",
                     [
-                        ((row["ifindex"], row["inside"], row["mark"]), row)
+                        ((row["ifindex"], row["inside"], row.get("group", row["mark"])), row)
                         for row in active
                         if row["node"] == node
                     ],
@@ -751,7 +756,12 @@ class CGNAT:
             self.delete_generation(prior)
         journal["serial"] += 1
         mark = (journal["serial"] << MARK_MASK.bit_length()) | row["block_id"]
-        row.update(mark=mark, enabled=False, granted_at=None, retired_at=None)
+        group = (
+            device_group(self.instance, row)
+            if (self.state.parent / "ipv6.json").is_file()
+            else mark
+        )
+        row.update(mark=mark, group=group, enabled=False, granted_at=None, retired_at=None)
         journal["current"][row["inside"]] = row
         journal["history"][str(mark)] = dict(row)
         # Persist the reserved mark before labeling the live device.
@@ -764,7 +774,15 @@ class CGNAT:
             "BNG generation changed before interface labeling",
         )
         self.exec(
-            row["node"], "ip", "link", "set", "dev", row["interface"], "group", str(mark), timeout=4
+            row["node"],
+            "ip",
+            "link",
+            "set",
+            "dev",
+            row["interface"],
+            "group",
+            str(group),
+            timeout=4,
         )
         return row
 
@@ -780,7 +798,7 @@ class CGNAT:
                 and (
                     not row["enabled"]
                     or not same_generation(row, wanted.get(address, {}))
-                    or wanted[address]["link_group"] != row["mark"]
+                    or wanted[address]["link_group"] != row.get("group", row["mark"])
                 )
             ]
             if revoked:
@@ -797,7 +815,8 @@ class CGNAT:
             for row in desired:
                 observed = open_grant(fixture, row["subscriber"], self.aaa, self.mapping) or {}
                 require(
-                    same_generation(row, observed) and observed["link_group"] == row["mark"],
+                    same_generation(row, observed)
+                    and observed["link_group"] == row.get("group", row["mark"]),
                     "BNG generation changed before lease installation",
                 )
             if desired:
@@ -842,7 +861,7 @@ class CGNAT:
                         )
                         require(
                             same_generation(row, observed)
-                            and observed["link_group"] == row["mark"],
+                            and observed["link_group"] == row.get("group", row["mark"]),
                             "CGNAT lease no longer identifies the live PPP session",
                         )
             except (LabError, ValueError, KeyError, TypeError):

@@ -1,5 +1,6 @@
 """Instance-scoped PPPoE management backed by RADIUS."""
 
+import hashlib
 import json
 import re
 import secrets
@@ -149,13 +150,26 @@ def cpe_rules(circuit, simulation=None, ports=None):
     )
 
 
-def bng_rules(bng):
-    return (
+def device_group(instance, row):
+    """Protocol-independent label for an authorized kernel PPP device."""
+    material = f"{instance}:{row['node']}:{row['sid']}:{row['class']}:{row['ifindex']}"
+    return 0x40000000 | (int(hashlib.sha256(material.encode()).hexdigest()[:8], 16) & 0x0FFFFFFF)
+
+
+def bng_rules(bng, ipv6=False):
+    ipv4 = (
         'add rule inet isp_bng_baseline input iifname "ppp*" '
         f"ip daddr != {bng['peer']} counter drop\n"
-        'add rule inet isp_bng_baseline input iifname "ppp*" meta nfproto ipv6 counter drop\n'
         'add rule inet isp_bng_baseline output oifname "ppp*" '
         f"ip saddr != {bng['peer']} counter drop\n"
+    )
+    if ipv6:
+        return ipv4
+    inbound, outbound = ipv4.splitlines()
+    return (
+        f"{inbound}\n"
+        'add rule inet isp_bng_baseline input iifname "ppp*" meta nfproto ipv6 counter drop\n'
+        f"{outbound}\n"
         'add rule inet isp_bng_baseline output oifname "ppp*" meta nfproto ipv6 counter drop\n'
     )
 
@@ -259,6 +273,11 @@ class Fixture:
         self.docker = docker
         self.book = pppoe_plan(profile, load_inventory(path / "inventory.json"))
         self.meta = path / "pppoe.json"
+        self.ipv6 = None
+        if (path / "ipv6.json").exists():
+            from automation.ipv6_routes import build_routes
+
+            self.ipv6 = build_routes(profile, load_inventory(path / "inventory.json"))
 
     def exec(self, node, *args, **kwargs):
         return self.execute(self.rows[node], *args, **kwargs)
@@ -362,9 +381,10 @@ class Fixture:
                         1 if args.pool_test else None,
                         radius_key=radius_key,
                         dae_key=dae_key,
+                        ipv6_pool=self.ipv6["pools"][bng] if self.ipv6 else None,
                     ),
                 )
-                self.exec(bng, "nft", "-f", "-", input_text=bng_rules(info))
+                self.exec(bng, "nft", "-f", "-", input_text=bng_rules(info, bool(self.ipv6)))
                 self.start(bng, "bng")
                 poll(
                     lambda bng=bng: self.listeners_ready(bng),
@@ -392,9 +412,16 @@ class Fixture:
                     "-",
                     input_text=cpe_rules(circuit, self.simulation, self.services),
                 )
+                if self.ipv6:
+                    from automation.render_ipv6 import cpe_policy
+
+                    # Insert IPv6 ahead of the IPv4-only CPE jump.
+                    self.exec(node, "nft", "-f", "-", input_text=cpe_policy(self.ipv6, circuit))
                 self.exec(node, HELPER, "expect-down")
                 # Docker mounts proc/sys read-only. This affects just the owned CPE namespace.
                 namespace_run(self.rows[node], "sysctl", "-w", "net.ipv4.ip_forward=1")
+                if self.ipv6:
+                    namespace_run(self.rows[node], "sysctl", "-w", "net.ipv6.conf.all.forwarding=1")
                 self.exec(
                     circuit["host"],
                     "ip",
@@ -421,7 +448,12 @@ class Fixture:
                         self.connect(sub)
                         wait_session(self, sub)
                 if self.cgnat:
-                    self.cgnat.sync(self)
+                    try:
+                        self.cgnat.sync(self)
+                    except (LabError, OSError, ValueError, subprocess.SubprocessError):
+                        if not self.ipv6:
+                            raise
+                        print("IPv4 CGNAT grants are pending automatic reconciliation")
         except (Exception, KeyboardInterrupt):
             for name in self.book["bngs"]:
                 self.worker(name, "stop")
@@ -460,6 +492,7 @@ class Fixture:
             self.book["bngs"][circuit["home"]],
             token,
             pap=meta["pap"],
+            ipv6=bool(self.ipv6),
             once=once,
             service=service,
             user=user,
@@ -714,7 +747,7 @@ class Fixture:
                     f"{name}: unexpected active address set",
                 )
         for name, bng in self.book["bngs"].items():
-            self.verify_endpoint_chains(name, bng_rules(bng))
+            self.verify_endpoint_chains(name, bng_rules(bng, bool(self.ipv6)))
             self.policy_chain(
                 name,
                 "inet",
@@ -751,6 +784,14 @@ class Fixture:
         # Compare complete rules in order, while ignoring counter values and formatting.
         dump = self.exec(node, "nft", "-s", "list", "chain", family, table, chain).stdout
         actual = chain_rules(dump)
+        if getattr(self, "ipv6", None) and chain in {"input", "output", "forward"}:
+            jump = {"input": "pd_input", "output": "pd_output", "forward": "ipv6_forward"}[chain]
+            marker = f"meta nfproto ipv6 jump {jump}"
+            require(
+                actual.count(marker) == 1 and actual[0] == marker,
+                f"{node}: IPv6 jump is not first in {chain}",
+            )
+            actual = actual[1:]
         if baseline:
             prefixes = (
                 ('iifname "eth0" ',) if chain == "input" else ('oifname "eth0" ', 'oifname "lo" ')

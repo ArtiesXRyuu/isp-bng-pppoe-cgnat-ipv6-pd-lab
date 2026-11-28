@@ -60,3 +60,14 @@ The Stage 06 [trace command](nat-trace.md) combines this contract with a
 versioned port map, reconciled evidence of the actual flow, and the
 recorded Class of the kernel forwarding grant. It checks for competing
 allocations over the timestamp uncertainty interval using the reporting role.
+
+## Stage 07 prefix accounting
+
+Migration 004 stores authorized controller observations of IA_PD and the
+installed /56. Accel-PPP can send Delegated-IPv6-Prefix in Interim-Update
+after allocation. Accounting-Start can precede DHCPv6, and a reported
+prefix alone cannot establish a completed lease. The read-only lookup
+joins controller evidence to the exact NAS session and Class. It uses
+inclusive activation and exclusive confirmation and retirement bounds,
+and distinguishes absent, incomplete, ambiguous, and conflicting
+allocations. IPv4 lookup and migration 001–003 checksums are unchanged.

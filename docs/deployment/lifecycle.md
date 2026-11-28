@@ -115,3 +115,10 @@ for the deployment instance. Routine rechecks share the lifecycle lock.
 Destroy stops that timer and its service before removing owned containers.
 Each configure generation writes to a new NAT evidence directory. Prior
 generation directories and database storage survive default destroy.
+
+## Stage 07 lifecycle
+
+Configure the native IPv6 routes, simulator, and firewall after CGNAT
+and before PPPoE setup. The Stage 07 controller reconciles PD under
+the existing lock. Default destroy stops the owned timer and preserves
+the database and deployment evidence. [Stage 07 operation](../operations/ipv6-prefix-delegation.md)

@@ -84,3 +84,12 @@ for the opt-in Stage 06 supervisor. The verified nftables build must support
 key timeouts in maps and concatenated sets, PPP link-group metadata, and the
 JSON representation read by the controller. Check these in the owned
 kernel namespaces before treating the forwarding path as ready.
+
+## Stage 07 checks
+
+Stage 07 uses the pinned Accel-PPP IPv6 pool, ND and DHCP modules, pppd
+IPv6CP, patched pinned odhcp6c, radvd, dnsmasq, conntrack and nftables
+IPv6 support. The Ubuntu Snapshot package and image gates still apply.
+The isolated host needs systemd, /dev/ppp, and the owned namespace
+capabilities. Preflight runs with `IPV6=1`, and setup verifies local
+binaries, dictionaries, data-plane routes, and nftables syntax.

@@ -174,3 +174,62 @@ namespaced NAT444 runtime or exercise nftables through netlink. The Stage 02
 Ubuntu Snapshot/image and Stage 05 package gates and Stage 06 host systemd
 requirement apply. The Stage 07 native IPv6 integration point remains in
 the architecture document and requires live Stage 06 acceptance evidence.
+
+## Stage 07 implementation progress
+
+The resumed branch is `feature/ipv6-prefix-delegation` from the verified
+PR #8 merge `8a81d5348a8a85b4f2a5d123e38c1b00bffacaf7`. At the interruption
+there were no Stage 07 commits or staged changes. The worktree contained
+the IPv6 prefix and route renderers, Accel-PPP and odhcp6c configuration,
+the event parser, an initial PD controller, the simulator DNS service,
+and forward-only SQL migration 004. Both profiles rendered locally.
+Reference nftables ran up to netlink initialization, which the managed
+environment denied. Runtime wiring, acceptance tests, CI, and final checks
+were still pending.
+
+The scope preserves the inventory, IPv4 mapping hashes and migration
+001–003 checksums. Stage 07 runtime validation still requires the pinned
+namespace, PPP device, rootful runtime, and Ubuntu Snapshot prerequisites.
+
+### Resumed Stage 07 checklist
+
+| Original section | Disposition |
+| --- | --- |
+| 1–2. Scope, Git and baseline review | COMPLETED. Existing Stage 07 branch preserved from the PR #8 merge. |
+| 3. Source and images | COMPLETED for pinned source SHA-256, offline builds and ELF checks. BLOCKED for signed Ubuntu image builds. |
+| 4. Prefix IPAM | COMPLETED. Inventory pools, lengths, containment, capacity and overlap checks are covered. |
+| 5. BNG IPv6CP and IA_PD | IMPLEMENTED. Live Request/Ack, DHCPv6 responses and installed routes remain BLOCKED. |
+| 6. RADIUS IPv6 attributes | COMPLETED for source semantics and strict reply policy. IPv6 overrides remain denied. |
+| 7. odhcp6c lifecycle | IMPLEMENTED. Live DUID/IAID, restart and generation checks remain BLOCKED. |
+| 8. SLAAC, RA and LAN | IMPLEMENTED. Reference radvd syntax passed. Live DAD and RA evidence remain BLOCKED. |
+| 9. Native IPv6 routes | COMPLETED for deterministic rendering. Live paths remain BLOCKED. |
+| 10. IPv6 firewall | IMPLEMENTED with static checks. nftables netlink and runtime ruleset verification remain BLOCKED. |
+| 11. Expiry and reconciliation | IMPLEMENTED with expiration, stale-event and fail-closed tests. Kernel race verification remains BLOCKED. |
+| 12. Prefix accounting | COMPLETED for migration and PostgreSQL userspace tests. Live NAS accounting correlation remains BLOCKED. |
+| 13. IPv6 simulator and DNS | COMPLETED for isolated socket tests. Native routed traffic remains BLOCKED. |
+| 14. MTU, MSS and dual stack | IMPLEMENTED. Actual same-session flow and PTB capture remain BLOCKED. |
+| 15. Lifecycle and health | IMPLEMENTED in the existing deploy system. Managed preflight remains BLOCKED. |
+| 16. V01–V05 | BLOCKED. The acceptance cases require actual isolated NAT444 and native IPv6 evidence. |
+| 17–18. Tests and CI | COMPLETED for the local unit, static and userspace jobs. The opt-in suites are separate. |
+| 19. Documentation | COMPLETED for architecture, operation, protocol, test plan and ADR. |
+| 20. Handoff | Static checks and userspace verification precede the Stage 07 branch commit and push. |
+
+The resumed implementation touched lifecycle and supervisor wiring,
+the family-scoped firewall, DHCPv6 event processing, RA and DNS services,
+migration 004, CI render checks and opt-in packet tests. Existing inventory,
+IPv4 CGNAT mapping digests and migration 001–003 files were verified
+against the Stage 06 merge.
+
+The runtime gate remains explicit. The managed environment has rootless
+Docker and lacks Containerlab, the PPP device, namespace privileges and a
+running systemd manager. Ubuntu Snapshot and package plans remain gated.
+Kernel-policy verification, both-family forwarding and live prefix
+reassignment receive separate evidence before Stage 08.
+
+Local closure evidence comprises 338 passing unit tests, including the
+299 prior tests and 39 additions, and 10 passing PostgreSQL, FreeRADIUS,
+and Accel-PPP userspace tests. HTTP, UDP and DNS IPv6 loopback probes
+passed. Accel-PPP's three IPv6 modules and patched odhcp6c compiled
+from checksum-verified archives. Reference radvd and dnsmasq syntax checks
+passed. Stage 07 preflight exited 2. All eight opt-in packet tests were
+collected and skipped without isolated runtime authorization.

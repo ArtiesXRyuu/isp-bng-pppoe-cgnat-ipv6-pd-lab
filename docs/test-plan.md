@@ -159,3 +159,17 @@ of at most 128 entries or skips saturation. The SNAT fault fixture injects one u
 the postrouting counter and egress capture. Reassignment races and expiry
 with established traffic in both directions require further packet evidence
 before a complete N04 pass.
+
+## Stage 07 live acceptance
+
+| ID | Required evidence |
+| --- | --- |
+| V01 | Both directions of IPv6CP plus actual IA_PD Solicit/Advertise/Request/Reply |
+| V02 | Unique /56s, correct LAN /64, HOST DAD/SLAAC, and installed RA default |
+| V03 | Native HOST TCP/UDP/ICMP, RDNSS/AAAA, unchanged source, and PMTU |
+| V04 | Observed Renew and Rebind, deprecation, reconnection and route cleanup |
+| V05 | Concurrent IPv4 NAT444 and native IPv6, scoped policy counters and forbidden-egress captures |
+
+Use the opt-in smoke and full integration targets. Six active leases
+require the explicitly authorized SQL capacity fixture. Static and
+localhost tests do not satisfy the capture requirements.

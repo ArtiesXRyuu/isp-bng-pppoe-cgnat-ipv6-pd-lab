@@ -65,7 +65,8 @@ def main():
             "shellcheck": sorted(ROOT.glob("scripts/*.sh"))
             + [ROOT / "scripts/subscriberctl"]
             + sorted(ROOT.glob("images/*.sh"))
-            + sorted((ROOT / "images/pppoe").iterdir()),
+            + sorted((ROOT / "images/pppoe").iterdir())
+            + sorted((ROOT / "images/ipv6").glob("*.sh")),
             "hadolint": ["images/Dockerfile"],
             "actionlint": [".github/workflows/ci.yml"],
         }

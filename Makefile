@@ -58,6 +58,7 @@ APPLY ?= 0
 PROBE ?= 0
 SCAN ?= 0
 CGNAT ?= 0
+IPV6 ?= 0
 
 topology:
 	$(PYTHON) -m automation.topology --profile "$(PROFILE)" --inventory "$(INVENTORY)"
@@ -66,7 +67,7 @@ check-topology:
 	$(PYTHON) -m automation.topology --check --inventory "$(INVENTORY)"
 
 preflight:
-	PYTHON="$(PYTHON)" scripts/preflight.sh --profile "$(PROFILE)" $(if $(filter 1,$(PROBE)),--probe) $(if $(filter 1,$(CGNAT)),--cgnat)
+	PYTHON="$(PYTHON)" scripts/preflight.sh --profile "$(PROFILE)" $(if $(filter 1,$(PROBE)),--probe) $(if $(filter 1,$(CGNAT)),--cgnat) $(if $(filter 1,$(IPV6)),--ipv6)
 
 bootstrap:
 	scripts/bootstrap.sh $(if $(filter 1,$(APPLY)),--apply)
@@ -178,3 +179,27 @@ nat-trace:
 integration-cgnat integration-cgnat-exhaustion:
 	@[ "$(APPLY)" = 1 ] || { echo 'Requires APPLY=1 on an authorized isolated lab' >&2; exit 2; }
 	ISP_CGNAT_PROFILE="$(PROFILE)" ISP_CGNAT_CAPACITY="$(CAPACITY_FIXTURE)" ISP_CGNAT_EXHAUSTION="$(if $(filter integration-cgnat-exhaustion,$@),1,0)" $(PYTHON) -m pytest tests/integration/test_cgnat.py
+
+.PHONY: ipv6-config check-ipv6 check-ipv6-routes configure-ipv6 ipv6-status pd-status pd-lookup integration-ipv6 integration-dual-stack
+
+ipv6-config:
+	$(PYTHON) -m automation.render_ipv6 --profile "$(PROFILE)" --inventory "$(INVENTORY)"
+
+check-ipv6:
+	$(PYTHON) -m automation.render_ipv6 --check --inventory "$(INVENTORY)"
+
+check-ipv6-routes:
+	$(PYTHON) -m automation.render_ipv6 --check --routes-only --inventory "$(INVENTORY)"
+
+configure-ipv6:
+	$(PYTHON) -m automation.lifecycle configure-ipv6 --profile "$(PROFILE)" $(if $(filter 1,$(APPLY)),--apply)
+
+ipv6-status pd-status:
+	$(PYTHON) -m automation.lifecycle $@ --profile "$(PROFILE)"
+
+pd-lookup:
+	$(PYTHON) -m automation.lifecycle pd-lookup --profile "$(PROFILE)" $(ARGS)
+
+integration-ipv6 integration-dual-stack:
+	@[ "$(APPLY)" = 1 ] || { echo 'Requires APPLY=1 on an authorized isolated lab' >&2; exit 2; }
+	ISP_IPV6_PROFILE="$(PROFILE)" ISP_IPV6_CAPACITY="$(CAPACITY_FIXTURE)" $(PYTHON) -m pytest tests/integration/$(if $(filter integration-ipv6,$@),test_ipv6_pd.py,test_dual_stack.py)
