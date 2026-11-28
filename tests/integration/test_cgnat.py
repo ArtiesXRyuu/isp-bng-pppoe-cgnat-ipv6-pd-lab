@@ -6,12 +6,14 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
-from time import sleep
+from time import sleep, time
 from uuid import uuid4
 
 import pytest
 
 from automation.aaa import AAA
+from automation.cgnat import LEASE_SECONDS, scoped_delete
+from automation.cgnat_reconcile import stop as stop_reconciler
 from automation.lifecycle import (
     STATE_ROOT,
     cgnat_context,
@@ -33,9 +35,9 @@ PROFILE = os.getenv("ISP_CGNAT_PROFILE")
 EXHAUSTION = os.getenv("ISP_CGNAT_EXHAUSTION") == "1"
 pytestmark = pytest.mark.skipif(PROFILE is None, reason="requires explicit NAT444 fixture approval")
 ECHO_CLIENT = """
-import json, socket, sys
+import socket, sys, time
 from urllib.request import urlopen
-address, port, protocol, correlation = sys.argv[1:]
+address, port, protocol, correlation, linger = sys.argv[1:]
 if protocol == "tcp":
     with urlopen(f"http://{address}:{port}/echo/{correlation}", timeout=2) as response:
         print(response.read().decode())
@@ -44,7 +46,12 @@ else:
         client.settimeout(2)
         client.connect((address, int(port)))
         client.send(correlation.encode().ljust(256))
-        print(client.recv(512).decode())
+        reply = client.recv(512)
+        if float(linger):
+            time.sleep(float(linger))
+            client.send(correlation.encode().ljust(256))
+            reply = client.recv(512)
+        print(reply.decode())
 """
 EXHAUST_CLIENT = r"""
 import json, socket, sys
@@ -109,17 +116,17 @@ def deployment():
 @pytest.fixture
 def lab(deployment):
     path, instance = deployment
-    with lab_lock():
+    with lab_lock(wait=8):
         plan, info = load_state(path, PROFILE)
         assert info["instance"] == instance
         _, rows = validate_access_state(path, plan, info)
         aaa = AAA(path, PROFILE, instance, rows, execute, docker)
         cgn = cgnat_context(path, plan, info, rows, aaa).configured()
         fixture = Fixture(path, PROFILE, rows, execute, docker, aaa=aaa, cgnat=cgn)
-        yield cgn, fixture
+    yield cgn, fixture
 
 
-def echo(cgn, fixture, host, protocol):
+def echo(cgn, fixture, host, protocol, *, linger=0):
     service = cgn.plan["services"]["http" if protocol == "tcp" else "udp"]
     correlation = uuid4().hex
     result = json.loads(
@@ -132,6 +139,7 @@ def echo(cgn, fixture, host, protocol):
             str(service),
             protocol,
             correlation,
+            str(linger),
         ).stdout
     )
     assert result["id"] == correlation and result["server_ipv4"] == cgn.plan["simulation"]
@@ -312,13 +320,15 @@ def test_n04_egress_isolation_and_stale_revoke(lab, tmp_path):
                 fixture.exec(
                     other_bng, "ip", "-4", "addr", "del", f"{wrong_source}/32", "dev", "lo"
                 )
-        fixture.cgnat.revoke_subscriber(a["subscriber"])
+        with lab_lock(wait=8):
+            fixture.cgnat.revoke_subscriber(a["subscriber"])
         result = fixture.exec(
             host, "ping", "-4", "-c", "1", "-W", "1", cgn.plan["simulation"], check=False
         )
         assert result.returncode
         assert drop_packets(fixture.rows[sub["home"]], "cgnat_forward_drop") > bng_before
-        assert cgn.sync(fixture)["quarantined"] == [a["subscriber"]]
+        journal = cgn.load_grants()["current"][a["local"]]
+        assert journal["retired_monotonic"] is not None and not journal["enabled"]
     assert not any(row.get("dst_ip") in targets for packets in records.values() for row in packets)
 
 
@@ -328,16 +338,28 @@ def test_n05_accounting_start_flow_stop_and_lookup(lab):
     session = next(s for s in fixture.sessions() if s["subscriber"] in cgn.status()["enabled"])
     sub = session["subscriber"]
     inside, host = session["local"], fixture.book["subscribers"][sub]["host"]
-    sleep(3)
-    found = echo(cgn, fixture, host, "tcp")
+
+    def recent_checkpoint():
+        state = cgn.collector()
+        if state and state.get("clean_since"):
+            return 0 <= time() - utc_timestamp(state["last_verified"]).timestamp() < 2
+
+    poll(recent_checkpoint, "recent collector checkpoint and settled event stream", 35)
+    found = echo(cgn, fixture, host, "udp", linger=3.4)
     external, port, at = found["remote_ipv4"], found["remote_port"], found["utc"]
     assert joined(snapshot(cgn), inside, found)
     event_time = utc_timestamp(at)
     tolerance = timedelta(seconds=cgn.options["clock_tolerance_seconds"])
     assert lookup(cgn.aaa.db, inside, event_time, tolerance) == {"result": "incomplete-interval"}
-    assert trace(cgn, external, port, "tcp", at) == INCOMPLETE
-    sleep(3)
-    fixture.disconnect(sub)
+    assert trace(cgn, external, port, "udp", at) == INCOMPLETE
+
+    def confirmed():
+        row = cgn.load_grants()["current"][inside]
+        return row["enabled"] and row["verified_through"] > (event_time + tolerance).timestamp()
+
+    poll(confirmed, "lease covering the complete trace uncertainty interval", 15)
+    with lab_lock(wait=8):
+        fixture.disconnect(sub)
 
     def stopped():
         result = lookup(cgn.aaa.db, inside, event_time, tolerance)
@@ -346,14 +368,14 @@ def test_n05_accounting_start_flow_stop_and_lookup(lab):
     accounting = poll(stopped, "durable Accounting-Stop", 20)
 
     def definitive():
-        result = trace(cgn, external, port, "tcp", at)
+        result = trace(cgn, external, port, "udp", at)
         return result if result["result"] == "unique-verified-match" else None
 
     result = poll(definitive, "verified NAT event window and SQL Class", 45)
     assert (result["subscriber"], result["class"]) == (sub, accounting["class"])
-    assert trace(cgn, external, 1023, "tcp", at) == {"result": "no-mapping"}
-    assert trace(cgn, "198.51.100.99", port, "tcp", at) == {"result": "no-mapping"}
-    assert trace(cgn, external, port, "tcp", at, version=2) == {
+    assert trace(cgn, external, 1023, "udp", at) == {"result": "no-mapping"}
+    assert trace(cgn, "198.51.100.99", port, "udp", at) == {"result": "no-mapping"}
+    assert trace(cgn, external, port, "udp", at, version=2) == {
         "result": "mapping-version-mismatch",
     }
 
@@ -389,3 +411,197 @@ def test_n04_bounded_exact_block(lab):
             if row["protocol"] == protocol and row["inside_ipv4"] == session["local"]
         ]
         assert {row["external_port"] for row in flows} == set(observed[:-1])
+
+
+@pytest.mark.skipif(not EXHAUSTION, reason="bounded cross-destination fixture")
+def test_n04_cross_destination_reuse_and_scoped_capacity_recovery(lab, tmp_path):
+    cgn, fixture = lab
+    identity = fixture.sessions()[0]
+    circuit = fixture.book["subscribers"][identity["subscriber"]]
+    address, inside = cgn.plan["simulation"], identity["local"]
+    external = cgn.mapping.forward(inside, "tcp").external_ipv4
+    test = """
+import socket, sys
+address, http, udp, extra = sys.argv[1:]
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+    client.settimeout(2)
+    client.sendto(b"distinct-udp".ljust(256), (address, int(udp)))
+    client.recv(512)
+    client.sendto(b"distinct-udp".ljust(256), (address, int(extra)))
+with socket.socket() as first, socket.socket() as second:
+    for client in (first, second):
+        client.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        client.settimeout(2)
+    first.bind(("", 0))
+    second.bind(("", first.getsockname()[1]))
+    first.connect((address, int(http)))
+    second.connect((address, int(extra)))
+"""
+    # Clear only this subscriber generation left by the exhaustion workload.
+    with lab_lock(wait=8):
+        grant = cgn.load_grants()["current"][inside]
+        scoped_delete(
+            lambda *a, **kw: cgn.exec("cgn-01", *a, **kw),
+            ("--orig-src", inside, "--mark", str(grant["mark"])),
+        )
+    edge = ("cgn-01", "edge0")
+    side = ("cgn-01", cgn.mapping.forward(inside, "tcp").ingress)
+    ports = [cgn.plan["services"][service] for service in ("http", "udp", "iperf3")]
+    with collect(tmp_path / "distinct", fixture, [side, edge], seconds=12) as packets:
+        fixture.exec(circuit["host"], "python3", "-c", test, address, *map(str, ports))
+    for protocol, number, targets in (
+        ("tcp", 6, (ports[0], ports[2])),
+        ("udp", 17, (ports[1], ports[2])),
+    ):
+        block = cgn.mapping.forward(inside, protocol)
+        seen = {}
+        for point, source in ((side, inside), (edge, external)):
+            by_port = {target: set() for target in targets}
+            for row in packets[point]:
+                if (row.get("src_ip"), row.get("dst_ip"), row.get("ip_protocol")) != (
+                    source,
+                    address,
+                    number,
+                ):
+                    continue
+                if row.get("ports") and row["ports"][1] in by_port:
+                    by_port[row["ports"][1]].add(row["ports"][0])
+            assert all(by_port.values())
+            seen[point] = by_port
+        assert all(
+            block.port_start <= port <= block.port_end
+            for values in seen[edge].values()
+            for port in values
+        )
+        public_reuse = bool(set.intersection(*seen[edge].values()))
+        print(f"{protocol} same public port across destination ports: {public_reuse}")
+
+
+@pytest.mark.skipif(not EXHAUSTION, reason="owned invalid SNAT fault injection fixture")
+def test_n04_out_of_block_snat_is_counted_and_cannot_leave_cgn(lab, tmp_path):
+    cgn, fixture = lab
+    session = fixture.sessions()[0]
+    block = cgn.mapping.forward(session["local"], "udp")
+    circuit = fixture.book["subscribers"][session["subscriber"]]
+    destination, service = cgn.plan["simulation"], cgn.plan["services"]["udp"]
+    spare = 65000
+    assert cgn.mapping.reverse(block.external_ipv4, spare, "udp") is None
+    incoming, outgoing = ("cgn-01", block.ingress), ("cgn-01", "edge0")
+    label = f"n04-{uuid4().hex}"
+    with lab_lock(wait=8):
+        assert session["subscriber"] in cgn.sync(fixture)["enabled"]
+        before = drop_packets(fixture.rows["cgn-01"], "cgnat_egress_drop")
+        cgn.nft(
+            "cgn-01",
+            (
+                "insert rule inet isp_bng_baseline cgnat_snat "
+                f"ip saddr {block.inside_ipv4} ip daddr {destination} udp dport {service} "
+                f'snat ip to {block.external_ipv4}:{spare} comment "{label}"\n'
+            ),
+        )
+        try:
+            with collect(
+                tmp_path / "snat-fallback", fixture, [incoming, outgoing], seconds=12
+            ) as packets:
+                rejected = fixture.exec(
+                    circuit["host"],
+                    "python3",
+                    "-c",
+                    ECHO_CLIENT,
+                    destination,
+                    str(service),
+                    "udp",
+                    label,
+                    "0",
+                    check=False,
+                )
+                assert rejected.returncode and "TimeoutError" in rejected.stderr
+            assert drop_packets(fixture.rows["cgn-01"], "cgnat_egress_drop") > before
+            assert any(
+                row.get("dst_ip") == destination and row.get("ip_protocol") == 17
+                for row in packets[incoming]
+            )
+            assert not any(
+                row.get("dst_ip") == destination and row.get("ip_protocol") == 17
+                for row in packets[outgoing]
+            )
+        finally:
+            document = json.loads(
+                cgn.exec(
+                    "cgn-01",
+                    "nft",
+                    "-j",
+                    "-a",
+                    "list",
+                    "chain",
+                    "inet",
+                    "isp_bng_baseline",
+                    "cgnat_snat",
+                ).stdout
+            )
+            (handle,) = (
+                row["rule"]["handle"]
+                for row in document["nftables"]
+                if "rule" in row and row["rule"].get("comment") == label
+            )
+            cgn.nft(
+                "cgn-01", (f"delete rule inet isp_bng_baseline cgnat_snat handle {int(handle)}\n")
+            )
+            cgn.verify_grants(
+                [row for row in cgn.load_grants()["current"].values() if row["enabled"]]
+            )
+
+
+@pytest.mark.skipif(EXHAUSTION, reason="collector and lease failure fixture")
+def test_n04_collector_restart_and_reconciler_stop(lab, tmp_path):
+    cgn, fixture = lab
+    heartbeat = cgn.collector()
+    assert heartbeat and heartbeat["last_verified"]
+    cgn.exec("cgn-01", "kill", "-KILL", str(heartbeat["pid"]))
+    poll(
+        lambda: (new := cgn.collector())
+        and new["generation"] != heartbeat["generation"]
+        and new["last_verified"],
+        "supervised collector restart",
+        50,
+    )
+
+    # In a disposable lab, observe automatic quarantine recovery and then stop the timer.
+    def enabled():
+        status = cgn.status()
+        return status["enabled"] if status["leases_verified"] else None
+
+    sub = poll(enabled, "post-restart automatic lease recovery", 165)[0]
+    circuit = fixture.book["subscribers"][sub]
+    _ = echo(cgn, fixture, circuit["host"], "udp")
+    with lab_lock(wait=8):
+        stop_reconciler(cgn.instance)
+    sleep(LEASE_SECONDS + 2)
+    before = drop_packets(fixture.rows[circuit["home"]], "cgnat_forward_drop")
+    with collect(tmp_path / "expired", fixture, [("cgn-01", "edge0")], seconds=10) as packets:
+        denied = fixture.exec(
+            circuit["host"], "ping", "-4", "-c", "1", "-W", "1", cgn.plan["simulation"], check=False
+        )
+        assert denied.returncode
+    assert drop_packets(fixture.rows[circuit["home"]], "cgnat_forward_drop") > before
+    assert not any(r.get("dst_ip") == cgn.plan["simulation"] for r in packets["cgn-01", "edge0"])
+
+
+@pytest.mark.skipif(not EXHAUSTION, reason="separate bounded namespace fixture")
+def test_n04_conntrack_table_limit():
+    assert os.geteuid() == 0, "requires an authorized isolated rootful runtime"
+    result = subprocess.run(
+        [
+            "unshare",
+            "--net",
+            "--",
+            sys.executable,
+            str(ROOT / "tests/integration/cgnat_table_fixture.py"),
+            str(os.stat("/proc/self/ns/net").st_ino),
+        ],
+        check=False,
+        timeout=35,
+    )
+    if result.returncode == 77:
+        pytest.skip("kernel conntrack bound exceeds the 128-flow fixture budget")
+    assert result.returncode == 0

@@ -14,6 +14,7 @@ from automation.topology import PROFILES
 
 TABLE = "inet isp_bng_baseline"
 MARK_MASK = 0x1FF
+LEASE_SECONDS = 30
 RUNTIME_DIR = "/run/isp-cgnat"
 EVIDENCE_DIR = "/var/lib/isp-nat"
 RELATED = "icmp type { destination-unreachable, time-exceeded, parameter-problem }"
@@ -43,8 +44,9 @@ def cgn_policy(mapping, plan):
     lines = ["# Runtime grants start empty."]
     for ingress in by_ingress:
         lines += [
-            f"add map {TABLE} cgnat_{ingress} {{ type ipv4_addr : mark; }}",
-            f"add set {TABLE} cgnat_src_{ingress} {{ type ipv4_addr; }}",
+            f"add map {TABLE} cgnat_{ingress} {{ type ipv4_addr : mark; flags timeout; }}",
+            f"add set {TABLE} cgnat_src_{ingress} {{ type ipv4_addr; flags timeout; }}",
+            f"add set {TABLE} cgnat_live_{ingress} {{ type ipv4_addr . mark; flags timeout; }}",
         ]
     iface_set = ", ".join(f'"{iface}"' for iface in (device, *by_ingress))
     lines.append(
@@ -59,14 +61,14 @@ def cgn_policy(mapping, plan):
         outbound = f'iifname "{ingress}" oifname "{device}" ip saddr @cgnat_src_{ingress}'
         inbound = (
             f'iifname "{device}" oifname "{ingress}" ct status snat '
-            f"ct mark @cgnat_marks ct original ip saddr @cgnat_src_{ingress} "
+            f"ct original ip saddr . ct mark @cgnat_live_{ingress} "
             "ct direction reply"
         )
         for match in protocols(service, ports):
             lines.append(
                 rule(
                     "cgnat_forward",
-                    f"{outbound} {match} ct state new ct mark 0 "
+                    f"{outbound} {match} ct direction original ct state new ct mark 0 "
                     f"ct mark set ip saddr map @cgnat_{ingress} counter accept",
                 )
             )
@@ -74,7 +76,8 @@ def cgn_policy(mapping, plan):
                 rule(
                     "cgnat_forward",
                     f"{outbound} {match} ct direction original "
-                    "ct state { new, established } ct mark @cgnat_marks counter accept",
+                    f"ct state {{ new, established }} ip saddr . ct mark @cgnat_live_{ingress} "
+                    "counter accept",
                 )
             )
         lines.append(
@@ -86,7 +89,13 @@ def cgn_policy(mapping, plan):
         lines.append(rule("cgnat_forward", f"{inbound} {RELATED} ct state related counter accept"))
     lines.append(rule("cgnat_forward", "counter name cgnat_forward_drop drop"))
     for entry in mapping.entries:
-        conn = f"ct mark & {MARK_MASK:#x} == {entry.block_id} ct mark @cgnat_marks"
+        # Forwarding already verified the input device. Postrouting receives only
+        # an output hook device, so recover the home ingress from the exact lease.
+        conn = (
+            "ct direction original "
+            f"ct original ip saddr . ct mark @cgnat_live_{entry.ingress} "
+            f"ct mark & {MARK_MASK:#x} == {entry.block_id}"
+        )
         ext = f"{entry.external_ipv4}:{entry.port_start}-{entry.port_end}"
         lines.append(
             rule(
@@ -147,16 +156,19 @@ def provider_policy(node, plan):
     if node.startswith("bng-"):
         peer_link = next(row for row in plan["routes"] if row["node"] == node)
         dev = peer_link["device"]
-        clean += [f"add set {TABLE} cgnat_ppp {{ type iface_index . ipv4_addr; }}"]
+        clean += [
+            f"add set {TABLE} cgnat_ppp "
+            "{ type iface_index . ipv4_addr . devgroup; flags timeout; }"
+        ]
         for match in protocols(service, ports):
             clean.append(
                 rule(
                     "cgnat_forward",
-                    f'oifname "{dev}" meta iif . ip saddr @cgnat_ppp '
-                    f"{match} ct state {{ new, established }} counter accept",
+                    f'oifname "{dev}" meta iif . ip saddr . meta iifgroup @cgnat_ppp '
+                    f"{match} ct direction original ct state {{ new, established }} counter accept",
                 )
             )
-        path = f'iifname "{dev}" meta oif . ip daddr @cgnat_ppp ct direction reply'
+        path = f'iifname "{dev}" meta oif . ip daddr . meta oifgroup @cgnat_ppp ct direction reply'
         clean.append(
             rule("cgnat_forward", f"{path} ip saddr {service} ct state established accept")
         )

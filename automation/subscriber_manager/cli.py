@@ -5,6 +5,7 @@ import json
 import os
 import pwd
 import re
+import subprocess
 
 from automation.aaa import AAA
 from automation.lifecycle import (
@@ -179,8 +180,8 @@ def main():
     try:
         require_root("subscriberctl")
         docker_endpoint()
-        with lab_lock():
-            path = STATE_ROOT / args.profile
+        path = STATE_ROOT / args.profile
+        with lab_lock(wait=8 if (path / "cgnat.json").is_file() else 0):
             plan, info = load_state(path, args.profile)
             _, rows = validate_access_state(path, plan, info)
             aaa = AAA(path, args.profile, info["instance"], rows, execute, docker)
@@ -218,7 +219,19 @@ def main():
                     ):
                         from automation.lifecycle import cgnat_context
 
-                        cgnat_context(path, plan, info, rows, aaa).revoke_subscriber(args.username)
+                        try:
+                            cgnat_context(path, plan, info, rows, aaa).revoke_subscriber(
+                                args.username
+                            )
+                        except (
+                            LabError,
+                            OSError,
+                            ValueError,
+                            KeyError,
+                            TypeError,
+                            subprocess.SubprocessError,
+                        ):
+                            result["cgnat"] = "UNVERIFIED; unrenewed leases expire automatically"
                     result["runtime"] = apply_runtime(aaa, fixture, args, actor, old)
                 except (LabError, OSError, ValueError):
                     result["runtime"] = "UNVERIFIED; inspect durable pending actions and reconcile"

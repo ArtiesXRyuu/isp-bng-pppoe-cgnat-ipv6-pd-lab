@@ -61,7 +61,7 @@ def require_root(action):
 
 
 @contextmanager
-def lab_lock():
+def lab_lock(wait=0):
     STATE_ROOT.mkdir(mode=0o700, exist_ok=True)
     state = STATE_ROOT.stat()
     require(
@@ -69,10 +69,15 @@ def lab_lock():
         f"unsafe state directory permissions: {STATE_ROOT}",
     )
     with (STATE_ROOT / "lock").open("a", encoding="utf-8") as stream:
-        try:
-            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise LabError("another Stage 02 lifecycle operation is running") from exc
+        deadline = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError as exc:
+                if time.monotonic() >= deadline:
+                    raise LabError("another Stage 02 lifecycle operation is running") from exc
+                time.sleep(0.1)
         yield
 
 
@@ -198,6 +203,10 @@ def remove_instance(path, plan, instance, clab_started):
             "foreign attachment on management network; refusing destroy",
         )
     if clab_started:
+        if plan.get("cgnat") and (path / "cgnat.json").exists():
+            from automation.cgnat_reconcile import stop
+
+            stop(instance)
         if (path / "pppoe.json").exists():
             from automation.pppoe import stop_owned
 
@@ -576,7 +585,19 @@ def healthcheck(path, plan, info):
         cgnat = cgnat_context(path, plan, info, rows, aaa).configured()
         status = cgnat.status()
         print("CGNAT readiness:", json.dumps(status))
-        require(status["collector"] and status["simulator"], "CGNAT is degraded")
+        require(
+            all(
+                status[key]
+                for key in (
+                    "collector",
+                    "evidence_integrity",
+                    "simulator",
+                    "leases_verified",
+                    "reconciler",
+                )
+            ),
+            "CGNAT is degraded",
+        )
     fixture = None
     if (path / "pppoe.json").exists():
         from automation.pppoe import Fixture
@@ -625,7 +646,8 @@ def cgnat_context(path, plan, info, rows, aaa):
 
 def handle_cgnat(path, plan, info, args):
     from automation.aaa import AAA
-    from automation.nat_events import segments
+    from automation.cgnat_reconcile import start
+    from automation.nat_events import MANIFEST, manifest_entries, sealed_records, segment_name
     from automation.nat_trace import trace
     from automation.pppoe import Fixture
 
@@ -636,10 +658,24 @@ def handle_cgnat(path, plan, info, args):
         require(verify_images(plan) == info["image_ids"], "CGNAT image mismatch")
         try:
             cgnat.configure()
+            start(args.profile, info["instance"])
         except (Exception, KeyboardInterrupt):
             if cgnat.state.exists():
                 remove_instance(path, plan, info["instance"], True)
             raise
+        return
+    if args.action == "nat-trace":
+        require(args.instance == info["instance"], "trace requires the recorded deployment ID")
+        result = trace(
+            cgnat,
+            args.external,
+            args.port,
+            args.protocol,
+            args.at,
+            args.mapping_version,
+            generation=args.generation,
+        )
+        print(json.dumps(result, indent=2))
         return
     cgnat.configured()
     if args.action == "cgnat-sync":
@@ -647,21 +683,39 @@ def handle_cgnat(path, plan, info, args):
         fixture.state()
         result = cgnat.sync(fixture)
     elif args.action == "nat-events":
+        collector = cgnat.collector()
+        try:
+            path = cgnat.evidence_dir / MANIFEST
+            manifest = path.read_bytes()
+            sealed_records(cgnat.evidence_dir)
+            require(path.read_bytes() == manifest, "evidence manifest changed during read")
+            parts = manifest_entries(json.loads(manifest))
+        except (OSError, ValueError, TypeError, KeyError, LabError):
+            parts = None
         result = {
-            "collector": bool(cgnat.collector()),
+            "collector": bool(collector),
+            "evidence_integrity": bool(collector and collector.get("clean_since")),
+            "sealed_segments_verified": parts is not None,
             "segments": [
-                {"name": part.name, "bytes": part.stat().st_size}
-                for part in segments(cgnat.storage)
+                {"name": segment_name(part["serial"]), "bytes": part["bytes"]}
+                for part in parts or []
             ],
         }
-    elif args.action == "nat-trace":
-        require(args.instance == info["instance"], "trace requires the recorded deployment ID")
-        result = trace(
-            cgnat, args.external, args.port, args.protocol, args.at, args.mapping_version
-        )
     else:
         result = cgnat.status()
-        require(result["collector"] and result["simulator"], "CGNAT is degraded")
+        require(
+            all(
+                result[key]
+                for key in (
+                    "collector",
+                    "evidence_integrity",
+                    "simulator",
+                    "leases_verified",
+                    "reconciler",
+                )
+            ),
+            "CGNAT is degraded",
+        )
     print(json.dumps(result, indent=2))
 
 
@@ -749,6 +803,7 @@ def main():
             "pppoe-test",
             "configure-cgnat",
             "cgnat-sync",
+            "cgnat-cycle",
             "cgnat-status",
             "nat-events",
             "nat-trace",
@@ -767,6 +822,7 @@ def main():
     parser.add_argument("--protocol", choices=("tcp", "udp"))
     parser.add_argument("--at")
     parser.add_argument("--mapping-version", type=int)
+    parser.add_argument("--generation", help="retained deployment generation for nat-trace")
     parser.add_argument("--node", help="capture node name")
     parser.add_argument("--interface", help="capture interface name")
     parser.add_argument("--seconds", type=int, default=12, help="capture activity limit")
@@ -805,6 +861,7 @@ def main():
         "pppoe-test",
         "configure-cgnat",
         "cgnat-sync",
+        "cgnat-cycle",
     }
     if args.action in mutations and not args.apply:
         parser.error(f"{args.action} requires explicit --apply")
@@ -840,13 +897,15 @@ def main():
     if args.action == "nat-trace":
         if any(value is None for value in (*tracing, args.instance)):
             parser.error("nat-trace requires --external, --port, --protocol, --at and --instance")
-    elif any(value is not None for value in (*tracing, args.mapping_version)):
+    elif any(value is not None for value in (*tracing, args.mapping_version, args.generation)):
         parser.error("trace options require nat-trace")
     if (
         (args.apply and args.action not in mutations | {"bootstrap"})
         or (args.scan and args.action != "build")
         or (args.probe and args.action != "preflight")
-        or (args.instance is not None and args.action not in {"destroy", "nat-trace"})
+        or (
+            args.instance is not None and args.action not in {"destroy", "nat-trace", "cgnat-cycle"}
+        )
         or (args.cgnat and args.action not in {"deploy", "preflight"})
         or ((args.node or args.interface) and args.action != "capture-l2")
     ):
@@ -882,8 +941,17 @@ def main():
                 return 0 if preflight(plan, args.probe) else 1
             require_root(args.action)
             docker_endpoint()
-            with lab_lock():
-                path = STATE_ROOT / args.profile
+            path = STATE_ROOT / args.profile
+            if args.action == "cgnat-cycle":
+                from automation.cgnat_reconcile import cycle
+
+                require(
+                    re.fullmatch(r"[0-9a-f]{32}", args.instance or ""),
+                    "cgnat-cycle requires its owned instance ID",
+                )
+                cycle(path, args.instance)
+                return 0
+            with lab_lock(wait=8 if (path / "cgnat.json").is_file() else 0):
                 if args.action == "deploy":
                     deploy(path, plan, inventory)
                 elif args.action == "destroy":

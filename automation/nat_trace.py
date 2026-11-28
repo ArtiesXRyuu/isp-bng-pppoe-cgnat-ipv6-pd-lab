@@ -1,11 +1,14 @@
 """Read retained flow evidence and correlate a verified allocation in PostgreSQL."""
 
 import json
+import re
+import subprocess
 from datetime import UTC, datetime, timedelta
 from ipaddress import IPv4Address
 
 from automation.nat_allocator.allocator import VERSION, Mapping
-from automation.nat_events import segments
+from automation.nat_events import sealed_records
+from automation.runtime import LabError
 
 INCOMPLETE = {"result": "incomplete-evidence"}
 
@@ -17,21 +20,16 @@ def utc_timestamp(value):
     return parsed.astimezone(UTC)
 
 
-def evidence(directory):
-    for path in segments(directory):
-        with path.open() as source:
-            for line in source:
-                if not line.endswith("\n"):
-                    raise ValueError("partially written evidence record")
-                yield json.loads(line)
-
-
-def validate_events(records, instance, digest, block, port, at, tolerance):
+def validate_events(records, instance, deployment_generation, digest, block, port, at, tolerance):
     low, high = at - tolerance, at + tolerance
-    checkpoints, gaps, flows, event_ids = {}, {}, {}, set()
+    checkpoints, gaps, flows, event_ids = {}, [], {}, set()
     for row in records:
-        if row["deployment"] != instance or row["cgn"] != "CGN-01":
-            continue
+        if (row["deployment"], row["deployment_generation"], row["cgn"]) != (
+            instance,
+            deployment_generation,
+            "CGN-01",
+        ):
+            return None
         generation = row["generation"]
         if row["mapping_version"] != VERSION or row["mapping_sha256"] != digest:
             return None
@@ -40,44 +38,71 @@ def validate_events(records, instance, digest, block, port, at, tolerance):
         event_ids.add(row["event_id"])
         observed = utc_timestamp(row["observed_utc"])
         kind = row["type"]
-        if kind == "CHECKPOINT" and row.get("clean_since") and row["integrity"] == "reconciled":
-            checkpoints.setdefault(generation, []).append(
-                (utc_timestamp(row["clean_since"]), observed)
-            )
-        elif kind == "GAP":
-            since = (
-                utc_timestamp(row["since"])
-                if row.get("since")
-                else datetime.min.replace(tzinfo=UTC)
-            )
-            gaps.setdefault(generation, []).append((min(since, observed), max(since, observed)))
-        elif kind in {"NEW", "DESTROY", "UPDATE"} and (
-            row["protocol"],
-            row["external_ipv4"],
-            row["external_port"],
-        ) == (block.protocol, block.external_ipv4, port):
-            if row["inside_ipv4"] != block.inside_ipv4 or row["integrity"] != "observed":
+        if kind == "CHECKPOINT":
+            if row["evidence_source"] != "netlink-snapshot":
                 return None
-            flows.setdefault((generation, row["flow"], row["mark"]), []).append((kind, observed))
+            if row["integrity"] == "reconciled":
+                since = utc_timestamp(row["clean_since"])
+                end = utc_timestamp(row["covered_until"])
+                if not since <= end <= observed:
+                    return None
+                checkpoints.setdefault(generation, []).append((since, end))
+        elif kind == "GAP":
+            if row["evidence_source"] != "collector":
+                return None
+            since = utc_timestamp(row["since"]) if row.get("since") else observed
+            gaps.append((generation, min(since, observed), max(since, observed)))
+        elif kind in {"NEW", "DESTROY", "UPDATE"}:
+            if (row["protocol"], row["external_ipv4"], row["external_port"]) != (
+                block.protocol,
+                block.external_ipv4,
+                port,
+            ):
+                continue
+            if (
+                row["inside_ipv4"] != block.inside_ipv4
+                or row["integrity"] != "observed"
+                or row["evidence_source"] != "netlink-event"
+            ):
+                return None
+            stamp = row.get("kernel_timestamp")
+            if stamp:
+                stamp = utc_timestamp(stamp)
+                if not 0 <= (observed - stamp).total_seconds() <= tolerance.total_seconds() + 1:
+                    return None
+            flows.setdefault((generation, row["flow"], row["mark"]), []).append(
+                (kind, observed, stamp)
+            )
+        else:
+            return None
+    if any(since <= high and end >= low for _, since, end in gaps):
+        return None
     matches = []
     for (generation, _flow, mark), events in flows.items():
-        starts = [when for kind, when in events if kind == "NEW"]
-        stops = [when for kind, when in events if kind == "DESTROY"]
-        if not starts or not stops:
-            if (not starts or min(starts) <= high) and (not stops or max(stops) >= low):
-                return None
+        starts = [(seen, stamp) for kind, seen, stamp in events if kind == "NEW"]
+        stops = [(seen, stamp) for kind, seen, stamp in events if kind == "DESTROY"]
+        # Before excluding a competing lifetime use bounds that favor possible overlap.
+        if stops and max(seen for seen, _ in stops) < low:
             continue
-        start, stop = min(starts), max(stops)
-        if stop < low or start > high:
+        if starts and all(stamp and stamp > high for _, stamp in starts):
             continue
-        if len(starts) != 1 or len(stops) != 1 or stop < start:
+        if len(starts) != 1 or len(stops) != 1:
             return None
-        beginning, ending = min(low, start), max(high, stop)
-        if any(since <= ending and until >= beginning for since, until in gaps.get(generation, [])):
+        (seen_start, kernel_start), (seen_stop, kernel_stop) = starts[0], stops[0]
+        latest_start = (
+            min(seen_start, kernel_start + timedelta(seconds=1)) if kernel_start else seen_start
+        )
+        # DESTROY observation can be delayed. Only its kernel timestamp supplies a lower bound.
+        if not kernel_stop or not latest_start <= low <= high < kernel_stop <= seen_stop:
+            return None
+        beginning = min(low, kernel_start or seen_start)
+        if any(
+            g == generation and since <= seen_stop and end >= beginning for g, since, end in gaps
+        ):
             return None
         if not any(
-            since <= beginning and until >= ending
-            for since, until in checkpoints.get(generation, [])
+            since <= beginning and end >= seen_stop
+            for since, end in checkpoints.get(generation, [])
         ):
             return None
         matches.append(mark)
@@ -117,41 +142,76 @@ def lookup(database, address, at, tolerance):
     return results[1]
 
 
-def trace(cgnat, address, port, protocol, timestamp, version=None):
+def trace(cgnat, address, port, protocol, timestamp, version=None, *, generation=None):
     at = utc_timestamp(timestamp)
     if version is not None and version != VERSION:
         return {"result": "mapping-version-mismatch"}
     tolerance = timedelta(seconds=cgnat.options["clock_tolerance_seconds"])
     try:
-        mapping = Mapping.load(json.loads((cgnat.storage / "mapping.json").read_text()))
-        if mapping.digest != cgnat.mapping.digest:
+        if generation is None:
+            generation = json.loads(cgnat.state.read_text())["generation"]
+        if not re.fullmatch(r"[0-9a-f]{32}", generation):
+            return INCOMPLETE
+        directory = cgnat.storage / "generations" / generation
+        metadata = json.loads((directory / "generation.json").read_text())
+        mapping = Mapping.load(json.loads((directory / "mapping.json").read_text()))
+        if (metadata["mapping_sha256"], metadata["mapping_version"]) != (mapping.digest, VERSION):
             return {"result": "mapping-version-mismatch"}
+        if (metadata["generation"], metadata["deployment"], metadata["profile"]) != (
+            generation,
+            cgnat.instance,
+            mapping.profile,
+        ):
+            return INCOMPLETE
         block = mapping.reverse(address, port, protocol)
         if block is None:
             return {"result": "no-mapping"}
         mark = validate_events(
-            evidence(cgnat.storage), cgnat.instance, mapping.digest, block, port, at, tolerance
+            sealed_records(directory),
+            cgnat.instance,
+            generation,
+            mapping.digest,
+            block,
+            port,
+            at,
+            tolerance,
         )
         if mark is None:
             return INCOMPLETE
-        grant = cgnat.load_grants()["history"].get(str(mark))
-        if not grant or grant["inside"] != block.inside_ipv4 or grant["node"] != block.bng:
+        journal = json.loads((directory / "grants.json").read_text())
+        if journal["generation"] != generation:
             return INCOMPLETE
-    except (OSError, KeyError, TypeError, ValueError):
+        grant = journal["history"].get(str(mark))
+        if not grant or (
+            grant["inside"],
+            grant["node"],
+            grant["mark"],
+            grant["ingress"],
+            grant["block_id"],
+        ) != (block.inside_ipv4, block.bng, mark, block.ingress, block.block_id):
+            return INCOMPLETE
+        lease_end = min(grant["lease_until"], grant["verified_through"])
+        if grant["retired_at"] is not None:
+            lease_end = min(lease_end, grant["retired_at"])
+        if (
+            not grant["granted_at"]
+            <= (at - tolerance).timestamp()
+            <= (at + tolerance).timestamp()
+            < lease_end
+        ):
+            return INCOMPLETE
+        match = lookup(cgnat.aaa.db, block.inside_ipv4, at, tolerance)
+        if match["result"] != "unique-verified-match":
+            return match
+        if (match["username"], match["class"]) != (grant["subscriber"], grant["class"]):
+            return {"result": "conflicting-allocation"}
+    except (OSError, KeyError, TypeError, ValueError, LabError, subprocess.SubprocessError):
         return INCOMPLETE
-    if (at + tolerance).timestamp() < grant["granted_at"] or (
-        grant["retired_at"] and (at - tolerance).timestamp() > grant["retired_at"]
-    ):
-        return INCOMPLETE
-    match = lookup(cgnat.aaa.db, block.inside_ipv4, at, tolerance)
-    if match["result"] != "unique-verified-match":
-        return match
-    if (match["username"], match["class"]) != (grant["subscriber"], grant["class"]):
-        return {"result": "conflicting-allocation"}
     return {
         "result": match["result"],
         "subscriber": match["username"],
         "class": match["class"],
         "mapping_version": VERSION,
         "mapping_sha256": mapping.digest,
+        "deployment_generation": generation,
     }

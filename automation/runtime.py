@@ -393,6 +393,12 @@ def preflight(plan, probe=False):
             check(label, True, operation())
         except (LabError, OSError, subprocess.SubprocessError) as exc:
             check(label, False, str(exc))
+    if plan.get("cgnat"):
+        check(
+            "CGNAT supervisor",
+            bool(shutil.which("systemd-run")) and Path("/run/systemd/system").is_dir(),
+            "host systemd transient timers required",
+        )
     if probe:
         if os.geteuid() != 0 or not caps & (1 << 21):
             check(

@@ -62,6 +62,9 @@ def ipv4(data):
     offset = (data[0] & 15) * 4
     result = {"src_ip": str(IPv4Address(data[12:16])), "dst_ip": str(IPv4Address(data[16:20]))}
     result["ip_protocol"] = data[9]
+    if data[9] == 17 and offset >= 20 and len(data) >= offset + 8:
+        if struct.unpack_from("!H", data, 6)[0] & 0x1FFF == 0:
+            result["ports"] = list(struct.unpack_from("!HH", data, offset))
     if data[9] != 6 or offset < 20 or len(data) < offset + 20:
         return result
     tcp = data[offset:]

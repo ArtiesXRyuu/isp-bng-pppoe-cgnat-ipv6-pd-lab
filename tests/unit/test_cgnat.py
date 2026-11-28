@@ -116,13 +116,22 @@ def test_provider_and_cpe_policy_keep_both_nat_stages_scoped(inventory):
     assert 'iifname "bng1" oifname "edge0" ip saddr @cgnat_src_bng1' in cg
     assert 'iifname "bng2" oifname "edge0" ip saddr @cgnat_src_bng2' in cg
     assert "ct state new ct mark 0 ct mark set" in cg
+    assert "ct original ip saddr . ct mark @cgnat_live_bng1" in cg
+    assert "ct original ip saddr . ct mark @cgnat_live_bng2" in cg
+    assert "ct mark @cgnat_marks" not in cg and cg.count("flags timeout") == 6
+    postrouting_rules = [
+        line for line in cg.splitlines() if " cgnat_snat " in line or " cgnat_egress " in line
+    ]
+    assert postrouting_rules and all("iifname" not in line for line in postrouting_rules)
     assert "ct status snat tcp sport 1024-1535" in cg
     assert "ct status snat udp sport 56832-57343" in cg
     assert "ip saddr 100.64.0.0/10 counter name cgnat_egress_drop drop" in cg
     assert "ip frag-off & 0x3fff" in cg
     assert "icmp type echo-request" in cg and "snat ip to 198.51.100.11" in cg
     bng = files["bng-01.nft"]
-    assert 'oifname "cgn0" meta iif . ip saddr @cgnat_ppp' in bng
+    assert 'oifname "cgn0" meta iif . ip saddr . meta iifgroup @cgnat_ppp' in bng
+    assert 'iifname "cgn0" meta oif . ip daddr . meta oifgroup @cgnat_ppp' in bng
+    assert "type iface_index . ipv4_addr . devgroup; flags timeout;" in bng
     assert "ct direction reply" in bng and "destination-unreachable" in bng
     circuit = next(iter(pppoe_plan("smoke", inventory)["subscribers"].values()))
     assert "ct original ip daddr 203.0.113.10" in cpe_rules(

@@ -159,3 +159,18 @@ blocked in the managed environment. The host prerequisites and unresolved
 Ubuntu Snapshot/image and Stage 05 package pins still apply. Stage 07
 runtime work requires a verified Stage 06 deployment and the NAT444 acceptance
 evidence from that environment.
+
+### Stage 06 hardening
+
+The reconcile timer, bounded kernel leases, device-generation admission,
+pending journal recovery, generation archives, and sealed evidence are
+implemented. Trace checks the full uncertainty interval against flow windows,
+confirmed grants, snapshot coverage and the Stage 05 SQL report. FreeRADIUS
+silence assertions observe bounded loopback UDP exchange directly, with
+three combined PostgreSQL, FreeRADIUS and Accel-PPP userspace runs passed.
+
+N01–N05 remain **BLOCKED**. The managed host cannot create the required
+namespaced NAT444 runtime or exercise nftables through netlink. The Stage 02
+Ubuntu Snapshot/image and Stage 05 package gates and Stage 06 host systemd
+requirement apply. The Stage 07 native IPv6 integration point remains in
+the architecture document and requires live Stage 06 acceptance evidence.

@@ -2,12 +2,13 @@
 
 import os
 import re
+import socket
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from aaa_userspace import loopback_port
 
 from automation.ipam.validate import load_inventory
 from automation.render_radius import aaa_plan, render
@@ -32,7 +33,14 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path):
         conf.mkdir(mode=0o700)
         key, bad_key = conf / "nas.key", conf / "wrong.key"
         nas_key = private_key()
-        auth_port, acct_port = loopback_port(), loopback_port()
+        with (
+            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as auth_listener,
+            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as acct_listener,
+        ):
+            auth_listener.bind(("127.0.0.1", 0))
+            acct_listener.bind(("127.0.0.1", 0))
+            auth_port = auth_listener.getsockname()[1]
+            acct_port = acct_listener.getsockname()[1]
         files = render(
             "smoke",
             inventory,
@@ -68,8 +76,8 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path):
         check = subprocess.run([radius, "-C", *options], capture_output=True, check=False)
         assert check.returncode == 0, "FreeRADIUS configuration did not validate"
 
-        def send(fields, *, mode="auth", secret_file=key):
-            port = auth_port if mode == "auth" else acct_port
+        def send(fields, *, mode="auth", secret_file=key, target=None):
+            port = target or (auth_port if mode == "auth" else acct_port)
             payload = "\n".join(f"{name} = {value}" for name, value in fields.items()) + "\n"
             result = subprocess.run(
                 [
@@ -93,6 +101,31 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path):
             )
             # Only reply text is used for assertions. Sent CHAP material stays private.
             return result.returncode, result.stdout.partition("Received ")[2]
+
+        def expect_silence(fields, *, mode="auth", secret_file=key):
+            port = auth_port if mode == "auth" else acct_port
+            # 3.2.x radclient can pass an unanswered request at a wall-second
+            # boundary before incrementing stats.lost. Observe the actual UDP exchange.
+            with (
+                socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as relay,
+                socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as upstream,
+                ThreadPoolExecutor(max_workers=1) as executor,
+            ):
+                relay.bind(("127.0.0.1", 0))
+                relay.settimeout(3)
+                upstream.bind(("127.0.0.25", 0))
+                upstream.connect(("127.0.0.1", port))
+                upstream.settimeout(1.5)
+                client = executor.submit(
+                    send, fields, mode=mode, secret_file=secret_file, target=relay.getsockname()[1]
+                )
+                packet, sender = relay.recvfrom(4096)
+                assert sender[0] == "127.0.0.25"
+                assert len(packet) >= 20 and packet[0] == (1 if mode == "auth" else 4)
+                assert upstream.send(packet) == len(packet)
+                with pytest.raises(TimeoutError):
+                    upstream.recv(4096)
+                assert client.result(timeout=5)[1] == ""
 
         process = subprocess.Popen(
             [radius, "-f", "-P", *options], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
@@ -162,7 +195,7 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path):
             )
             sql("UPDATE subscribers SET status = 'suspended' WHERE username='SUB-001';")
             assert "Access-Reject" in send(auth)[1]
-            assert send(auth, secret_file=bad_key) == (1, "")
+            expect_silence(auth, secret_file=bad_key)
 
             acct = {**identity, "Class": f"0x{token}", "Framed-IP-Address": assigned}
             for kind in ("Start", "Start", "Interim-Update", "Stop"):
@@ -171,7 +204,7 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path):
                     in send({**acct, "Acct-Status-Type": kind}, mode="acct")[1]
                 )
             conflicting = {**acct, "Acct-Status-Type": "Stop", "Framed-IP-Address": "100.64.0.11"}
-            assert send(conflicting, mode="acct") == (1, "")
+            expect_silence(conflicting, mode="acct")
             assert (
                 sql(
                     f"SELECT count(*) FROM radacct WHERE acctuniqueid='{token}' "
@@ -196,7 +229,6 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path):
 )
 def test_pinned_radclient_dynamic_reply_verification(tmp_path, reply_code, valid_signature, wanted):
     import hashlib
-    import socket
     import struct
     from types import SimpleNamespace
 

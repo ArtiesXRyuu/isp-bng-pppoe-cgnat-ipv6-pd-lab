@@ -3,6 +3,7 @@
 import json
 import re
 import secrets
+import subprocess
 import time
 from ipaddress import IPv4Address
 
@@ -573,8 +574,19 @@ class Fixture:
         )
 
     def disconnect(self, sub):
+        revoke_error = None
         if self.cgnat:
-            self.cgnat.revoke_subscriber(sub)
+            try:
+                self.cgnat.revoke_subscriber(sub)
+            except (
+                LabError,
+                OSError,
+                ValueError,
+                KeyError,
+                TypeError,
+                subprocess.SubprocessError,
+            ) as exc:
+                revoke_error = exc
         circuit = self.book["subscribers"][sub]
         node = circuit["cpe"]
         self.exec(node, HELPER, "expect-down")
@@ -589,6 +601,8 @@ class Fixture:
                 return all(row["username"] != sub for row in records)
 
             poll(gone, f"{sub} BNG termination")
+        if revoke_error:
+            raise LabError(f"{sub}: PPP stopped, CGNAT revocation unverified") from revoke_error
 
     def status(self):
         self.state()

@@ -109,3 +109,9 @@ CGN binds a distinct private directory for each instance. The deployment
 verifies the mount, owned routes, namespace identity, collector and simulator.
 The usual destroy preserves the mount's source directory. See the
 [CGNAT operational procedure](../operations/cgnat.md).
+
+The opt-in CGNAT configure command starts a bounded systemd timer named
+for the deployment instance. Routine rechecks share the lifecycle lock.
+Destroy stops that timer and its service before removing owned containers.
+Each configure generation writes to a new NAT evidence directory. Prior
+generation directories and database storage survive default destroy.

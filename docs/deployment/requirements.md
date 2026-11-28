@@ -78,3 +78,9 @@ simulator requires bounded iperf3 one-off operation. The owned-node setup
 checks routing, nftables transactions, collector readiness, free disk space,
 clock agreement with PostgreSQL and the Stage 05 reporting role.
 `make preflight PROFILE=smoke CGNAT=1` reports host and lock prerequisites.
+
+Hardening adds a running host systemd manager with transient timer support
+for the opt-in Stage 06 supervisor. The verified nftables build must support
+key timeouts in maps and concatenated sets, PPP link-group metadata, and the
+JSON representation read by the controller. Check these in the owned
+kernel namespaces before treating the forwarding path as ready.

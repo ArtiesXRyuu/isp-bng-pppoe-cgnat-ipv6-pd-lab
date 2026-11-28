@@ -12,21 +12,30 @@ Kernel start and stop timestamps use UTC with one-second precision when the
 owned namespace supports conntrack timestamps. Missing timestamps remain null. The evidence contains
 neither packet payloads nor authentication material.
 
-Snapshots detect disagreements with the event stream. Events received while
-a snapshot runs are excluded from that reconciliation comparison and
-considered again at the next checkpoint. Initialization emits an incomplete
-window until reconciliation obtains a consistent baseline. ENOBUFS, other
-netlink diagnostics, malformed relevant tuples, unseen flow transitions,
-duplicate events, snapshot disagreement, collector restart, and a clock jump
-open incomplete windows. Drop counts remain unknown when netlink provides no
-exact count. A snapshot checkpoint cannot substitute for a missing flow event.
-An unwritable log, rotation error or dead event stream prevents a new
-reconciled checkpoint. Trace also rejects truncated segments.
+Snapshot dumps are non-atomic. The collector drains the event socket for a
+bounded period after each dump. If any NEW or DESTROY arrives during the
+dump or drain, the checkpoint is incomplete even when the net transition
+count is zero. Delayed transitions with a kernel timestamp before the last
+covered checkpoint invalidate that interval. ENOBUFS, stale heartbeat,
+parser failure, duplicate or missing transitions, clock discontinuity, and
+snapshot failure also limit evidence. Unknown loss is reported without an
+invented count. Events that appear and disappear entirely between snapshots
+can escape detection if both netlink notifications are lost. A reconciled
+checkpoint attests to the observed stream and dump agreement.
 
-The default snapshot interval is 15 seconds. The log rotates after 1 MiB and
-retains eight private segments at
-`/var/lib/isp-bng-lab/data/<profile>/<instance>/nat/`. The mapping, grant
-history and collector heartbeat share the directory. `make nat-events` lists
-retained segment sizes and heartbeat health for the owned instance. The collector retries a failed event stream with bounded backoff. Each restart opens a new generation and cannot complete previously unmatched flow
-lifetimes. Preserve the directory through the existing persistence procedure
-if historical evidence is required.
+The collector reports heartbeat and evidence quality separately. A valid
+collector heartbeat is at most six seconds old. Lease renewal also needs a
+verified snapshot within three snapshot intervals. The collector retries
+failed event streams with bounded backoff. The reconciliation timer can
+restart a dead collector if the deployment-generation lock is free. A new
+collector generation starts with a gap and cannot complete an old lifetime.
+
+The default snapshot interval is 15 seconds. Files seal at checkpoints or
+at 1 MiB. Eight sealed segments are retained per deployment generation at
+`/var/lib/isp-bng-lab/data/<profile>/<instance>/nat/generations/<generation>/`.
+The private manifest records contiguous segment numbers, sizes and SHA-256
+digests. Segment numbers and offsets also appear in the records. Unsealed
+segments and interrupted rotations are excluded from trace. Reads reject
+missing files, gaps in the manifest, checksum errors and concurrent manifest
+changes. These checks detect accidental damage and incomplete reads. An
+actor with write access to the files and manifest could alter both.

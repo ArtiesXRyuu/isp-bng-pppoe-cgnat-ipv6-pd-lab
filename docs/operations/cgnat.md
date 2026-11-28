@@ -21,14 +21,21 @@ the existing `--capacity-fixture` authorization. The larger scale profiles
 remain design-only.
 
 Use lifecycle `pppoe-connect`, `pppoe-disconnect` or `pppoe-reconnect` with
-`--subscriber SUB-001 --apply` to manage the CPE. On automatic PPP recovery,
-run `make cgnat-sync PROFILE=smoke APPLY=1` to reconcile the new NAS session
-and account. A status of `quarantined` requires another sync after 120
-seconds. An interface index or namespace conflict requires an owned
-redeployment. Check SQL/RADIUS readiness, owned routes, simulator sockets
-and the collector heartbeat when a subscriber has PPP but cannot reach the
-simulator. Inspect local counters `cgnat_forward_drop`,
-`cgnat_fragment_drop`, and `cgnat_egress_drop` in the owned nodes.
+`--subscriber SUB-001 --apply` to manage the CPE. The owned systemd timer
+rechecks PPP sessions after initial setup, recovery, LCP timeout or RADIUS
+Disconnect. After verified cleanup, it reevaluates quarantined addresses
+automatically once 120 seconds have passed. `make cgnat-sync PROFILE=smoke
+APPLY=1` remains available for controlled diagnostics and recovery.
+
+Each pass has a 25-second process limit and runs under the lifecycle lock.
+The timer waits five seconds after a pass stops. CGNAT leases expire within
+30 seconds when they cannot be renewed. They renew only after live NAS,
+SQL and device identity checks and a healthy simulator and collector. Existing
+PPP sessions are governed by the Stage 05 admission policy. Long lifecycle
+operations may hold the lock long enough for CGNAT leases to expire. A
+changed namespace or corrupt journal requires owned recovery with a new
+deployment generation. The status command shows the timer, collector
+heartbeat, evidence checkpoint, simulator, and kernel-verified lease state.
 
 Run `make integration-cgnat PROFILE=smoke APPLY=1` and the equivalent
 full invocation on fresh lab instances. Use `make integration-cgnat-exhaustion
@@ -36,8 +43,13 @@ PROFILE=smoke APPLY=1` for the separate bounded workload. It opens at most
 513 clients per protocol against a single target in a fresh deployment,
 checks the allowed ports against observed conntrack, and removes the owned
 instance. On a slow system, flow expiry can prevent saturation before the
-workload reaches the block boundary. Table-limit fault conditions,
-cross-destination reuse and recovery remain separate live cases.
+workload reaches the block boundary. TCP/UDP cross-destination tests measure actual reuse across service ports and
+verify the assigned block after cleanup. The separate kernel table-limit
+probe uses a disposable network namespace and at most 129 clients. It only
+runs the saturation phase if the pre-existing limit is at most 128 flows.
+It leaves kernel-wide conntrack settings untouched. Collector death,
+reconciler termination, journal mismatch and partial-update faults have
+separate fixtures. Review the current [acceptance status](../status.md).
 
 The deployment gates on snapshot, packages, local rootful Docker and existing
 AAA preflight. Configuration verifies ownership, current image IDs, routes,

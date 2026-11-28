@@ -11,11 +11,13 @@ from automation.internet_service import EchoHandler, HTTPServer, serve_udp
 from automation.ipam.validate import load_inventory
 from automation.nat_allocator.allocator import allocate
 from automation.nat_allocator.render import render
-from automation.nat_events import Evidence, Reconcile, parse, segments
+from automation.nat_events import Evidence, Reconcile, parse, sealed_records, segments
 from automation.nat_trace import INCOMPLETE, lookup, trace, utc_timestamp
+from automation.runtime import LabError
 
 TIME = datetime(2026, 1, 1, 12, tzinfo=UTC)
 INSTANCE = "a" * 32
+GENERATION = "b" * 32
 CONN = (
     "ipv4 2 tcp 6 120 SYN_SENT src=100.64.0.10 dst=203.0.113.10 sport=34567 dport=8080 "
     "[UNREPLIED] src=203.0.113.10 dst=198.51.100.10 sport=8080 dport=1040 mark=513 use=1 id=900"
@@ -57,7 +59,7 @@ def test_parse_icmp_and_reject_incomplete_candidate():
 
 
 def test_rotation_and_reconcile_gaps_are_private_and_bounded(tmp_path):
-    log = Evidence(tmp_path, {"deployment": INSTANCE}, 640, 2)
+    log = Evidence(tmp_path, {"deployment": INSTANCE}, 720, 2)
     audit = Reconcile(log)
     row = parse("[NEW] " + CONN)
     audit.record(row)
@@ -65,10 +67,11 @@ def test_rotation_and_reconcile_gaps_are_private_and_bounded(tmp_path):
     audit.dirty.clear()
     audit.reconcile(set())
     audit.record({**row, "type": "DESTROY"})
+    log.seal()
     parts = segments(tmp_path)
     assert len(parts) == 2
     for path in parts:
-        assert path.stat().st_size <= 640 and path.stat().st_mode & 0o777 == 0o600
+        assert path.stat().st_size <= 720 and path.stat().st_mode & 0o777 == 0o600
     records = [json.loads(line) for path in parts for line in path.read_text().splitlines()]
     assert any(e["type"] == "GAP" and e["known_drops"] is None for e in records)
 
@@ -86,12 +89,19 @@ def event(kind, seconds, digest, **record):
         "type": kind,
         "event_id": str(seconds),
         "deployment": INSTANCE,
+        "deployment_generation": GENERATION,
         "cgn": "CGN-01",
         "generation": "one",
         "mapping_version": 1,
         "mapping_sha256": digest,
         "integrity": "observed",
+        "evidence_source": {"CHECKPOINT": "netlink-snapshot", "GAP": "collector"}.get(
+            kind, "netlink-event"
+        ),
         "observed_utc": (TIME + timedelta(seconds=seconds)).isoformat(),
+        "kernel_timestamp": (TIME + timedelta(seconds=seconds)).isoformat()
+        if kind in {"NEW", "DESTROY"}
+        else None,
         **record,
     }
 
@@ -105,6 +115,7 @@ def flow_records(digest):
             20,
             digest,
             clean_since=(TIME - timedelta(seconds=10)).isoformat(),
+            covered_until=(TIME + timedelta(seconds=10)).isoformat(),
             integrity="reconciled",
         ),
     ]
@@ -124,36 +135,61 @@ def database(result=SUBSCRIBER, count=1):
     return Database()
 
 
-def write_evidence(path, rows):
-    (path / "events-000000000001.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
-
-
 def case(path, rows_change=None, result=SUBSCRIBER):
     mapping = allocate(load_inventory(), "smoke")
-    (path / "mapping.json").write_text(render(mapping)[0])
+    directory = path / "generations" / GENERATION
+    directory.mkdir(parents=True)
+    (directory / "mapping.json").write_text(render(mapping)[0])
+    (directory / "generation.json").write_text(
+        json.dumps(
+            {
+                "generation": GENERATION,
+                "deployment": INSTANCE,
+                "profile": "smoke",
+                "mapping_sha256": mapping.digest,
+                "mapping_version": 1,
+            }
+        )
+    )
     rows = flow_records(mapping.digest)
     if rows_change:
         rows = rows_change(rows, mapping.digest)
-    write_evidence(path, rows)
+    log = Evidence(directory, {}, 16384, 8)
+    for row in rows:
+        log.write(row)
+    log.seal()
+    (directory / "grants.json").write_text(
+        json.dumps(
+            {
+                "generation": GENERATION,
+                "history": {
+                    "513": {
+                        "subscriber": "SUB-001",
+                        "node": "bng-01",
+                        "class": "test-class",
+                        "inside": "100.64.0.10",
+                        "mark": 513,
+                        "ingress": "bng1",
+                        "block_id": 1,
+                        "granted_at": TIME.timestamp() - 10,
+                        "retired_at": TIME.timestamp() + 10,
+                        "lease_until": TIME.timestamp() + 10,
+                        "verified_through": TIME.timestamp() + 10,
+                    }
+                },
+            }
+        )
+    )
+    state = path / "cgnat.json"
+    state.write_text(json.dumps({"generation": GENERATION}))
     db = database(result)
     return SimpleNamespace(
         instance=INSTANCE,
         mapping=mapping,
         storage=path,
+        state=state,
         aaa=SimpleNamespace(db=db),
         options={"clock_tolerance_seconds": 2},
-        load_grants=lambda: {
-            "history": {
-                "513": {
-                    "subscriber": "SUB-001",
-                    "node": "bng-01",
-                    "class": "test-class",
-                    "inside": "100.64.0.10",
-                    "granted_at": TIME.timestamp() - 10,
-                    "retired_at": TIME.timestamp() + 10,
-                }
-            }
-        },
     )
 
 
@@ -254,3 +290,134 @@ def test_udp_echo_observes_transport_and_does_not_amplify():
         finally:
             stop.set()
             worker.join(1)
+
+
+@pytest.mark.parametrize("kind,seconds", [("NEW", -1), ("DESTROY", 2), ("DESTROY", 1)])
+def test_trace_requires_full_flow_containment(tmp_path, kind, seconds):
+    def change(rows, digest):
+        return [event(kind, seconds, digest) if row["type"] == kind else row for row in rows]
+
+    cgnat = case(tmp_path, change)
+    assert trace(cgnat, "198.51.100.10", 1040, "tcp", TIME.isoformat()) == INCOMPLETE
+    assert not cgnat.aaa.db.calls
+
+
+@pytest.mark.parametrize(
+    "field,seconds",
+    [
+        ("granted_at", -1),
+        ("retired_at", 2),
+        ("lease_until", 2),
+        ("verified_through", 1),
+    ],
+)
+def test_trace_requires_contained_confirmed_grant(tmp_path, field, seconds):
+    cgnat = case(tmp_path)
+    path = tmp_path / "generations" / GENERATION / "grants.json"
+    journal = json.loads(path.read_text())
+    journal["history"]["513"][field] = TIME.timestamp() + seconds
+    path.write_text(json.dumps(journal))
+    assert trace(cgnat, "198.51.100.10", 1040, "tcp", TIME.isoformat()) == INCOMPLETE
+    assert not cgnat.aaa.db.calls
+
+
+def test_trace_rejects_missing_destroy_kernel_timestamp_and_sql_errors(tmp_path):
+    def change(rows, _):
+        return [{**r, "kernel_timestamp": None} if r["type"] == "DESTROY" else r for r in rows]
+
+    cgnat = case(tmp_path / "no-kernel", change)
+    assert trace(cgnat, "198.51.100.10", 1040, "tcp", TIME.isoformat()) == INCOMPLETE
+    cgnat = case(tmp_path / "sql")
+
+    def fail(*args):
+        raise LabError("SQL reporting session failed")
+
+    cgnat.aaa.db = SimpleNamespace(psql=fail)
+    assert trace(cgnat, "198.51.100.10", 1040, "tcp", TIME.isoformat()) == INCOMPLETE
+
+
+def test_trace_historical_mapping_selection_does_not_use_active_mapping(tmp_path):
+    cgnat = case(tmp_path)
+    cgnat.state.write_text(json.dumps({"generation": "c" * 32}))
+    cgnat.mapping = allocate(load_inventory(), "full")
+    assert trace(cgnat, "198.51.100.10", 1040, "tcp", TIME.isoformat()) == INCOMPLETE
+    result = trace(cgnat, "198.51.100.10", 1040, "tcp", TIME.isoformat(), generation=GENERATION)
+    assert result["result"] == "unique-verified-match"
+    assert result["deployment_generation"] == GENERATION
+
+
+@pytest.mark.parametrize("damage", ["delete", "truncate", "replace", "gap"])
+def test_sealed_segment_reader_rejects_storage_damage(tmp_path, damage):
+    log = Evidence(tmp_path, {}, 8192, 4)
+    for index in range(3):
+        log.write({"type": "CHECKPOINT", "index": index})
+        log.seal()
+    parts = segments(tmp_path)
+    assert len(sealed_records(tmp_path)) == 3
+    if damage == "delete":
+        parts[1].unlink()
+    elif damage == "truncate":
+        parts[1].write_bytes(parts[1].read_bytes()[:-1])
+    elif damage == "replace":
+        parts[1].write_bytes(parts[1].read_bytes().replace(b'"index":1', b'"index":8'))
+    else:
+        manifest = tmp_path / "segments.json"
+        document = json.loads(manifest.read_text())
+        document["segments"].pop(1)
+        manifest.write_text(json.dumps(document))
+    with pytest.raises((ValueError, FileNotFoundError)):
+        sealed_records(tmp_path)
+
+
+def test_retention_and_uncommitted_rotation(tmp_path):
+    log = Evidence(tmp_path, {}, 8192, 2)
+    for index in range(3):
+        log.write({"type": "CHECKPOINT", "index": index})
+        log.seal()
+    assert [r["segment"] for r in sealed_records(tmp_path)] == [2, 3]
+    (tmp_path / "events-000000000004.jsonl").write_text("uncommitted")
+    restarted = Evidence(tmp_path, {}, 8192, 2)
+    assert len(sealed_records(tmp_path)) == 2
+    restarted.write({"type": "GAP"})
+    assert len(sealed_records(tmp_path)) == 2
+    restarted.seal()
+    assert [r["segment"] for r in sealed_records(tmp_path)] == [3, 4]
+
+
+def test_snapshot_transitions_cannot_cancel_each_other_into_clean_evidence(tmp_path):
+    log = Evidence(tmp_path, {}, 8192, 8)
+    audit = Reconcile(log)
+    row = parse("[NEW] " + CONN)
+    audit.record(row)
+    audit.record({**row, "type": "DESTROY"})
+    audit.reconcile(set())
+    records = sealed_records(tmp_path)
+    assert any(e.get("reason") == "snapshot-overlapped-transitions" for e in records)
+    assert audit.clean_since is None
+    audit.dirty.clear()
+    audit.reconcile(set())
+    assert audit.clean_since is not None
+
+
+def test_snapshot_cannot_advance_coverage_after_unknown_event(tmp_path):
+    log = Evidence(tmp_path, {}, 8192, 8)
+    audit = Reconcile(log)
+    began = "2025-01-01T00:00:00+00:00"
+    audit.record({**parse("[NEW] " + CONN), "type": "UNRECOGNIZED"})
+    audit.reconcile(set(), began)
+    assert audit.clean_since is None
+    assert any(e.get("reason") == "unknown-event-type" for e in sealed_records(tmp_path))
+
+
+def test_late_kernel_event_invalidates_previous_checkpoint_time(tmp_path):
+    log = Evidence(tmp_path, {}, 8192, 8)
+    audit = Reconcile(log)
+    audit.reconcile(set())
+    audit.record({**parse("[NEW] " + CONN), "kernel_timestamp": TIME.isoformat()})
+    log.seal()
+    assert audit.clean_since is None
+    assert any(
+        row.get("reason") == "event-delivered-after-covered-checkpoint"
+        and row["since"] == TIME.isoformat()
+        for row in sealed_records(tmp_path)
+    )

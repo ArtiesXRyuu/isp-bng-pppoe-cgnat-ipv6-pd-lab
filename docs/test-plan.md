@@ -145,3 +145,17 @@ bounded port allocation workload explicitly opt in on an authorized host.
 The N04 workload covers only the implemented denial and block-capacity cases.
 Full resource-limit, failure/reassignment and packet-injection coverage is
 tracked in the [CGNAT operational procedure](operations/cgnat.md).
+
+### Stage 06 hardening checks
+
+Unit models inject write failures immediately before and after firewall
+transactions, exercise journal mismatch recovery, and step through lease
+expiry and IP quarantine on a controlled clock. Evidence tests damage
+sealed segments, exercise snapshot races, and assert that trace requires
+interval containment. The opt-in runtime suite adds collector restart,
+lease expiry with egress capture, TCP/UDP reuse observation, and a separate
+disposable namespace table-limit probe. The latter uses a pre-existing limit
+of at most 128 entries or skips saturation. The SNAT fault fixture injects one unassigned-port translation and checks
+the postrouting counter and egress capture. Reassignment races and expiry
+with established traffic in both directions require further packet evidence
+before a complete N04 pass.

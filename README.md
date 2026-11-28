@@ -171,3 +171,9 @@ See the [NAT444 architecture](docs/architecture/nat444.md),
 [read-only trace tool](docs/operations/nat-trace.md). Live NAT444 acceptance
 requires the capabilities and verified package pins in
 [host requirements](docs/deployment/requirements.md).
+
+The Stage 06 reconciliation timer renews 30-second nftables leases after
+checking the exact PPP device, accounting Class, and collector state.
+Quarantined addresses are reevaluated automatically. Trace requires sealed
+generation evidence and full interval containment. See the
+[Stage 06 hardening status](docs/status.md#stage-06-hardening).
