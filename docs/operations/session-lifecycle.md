@@ -19,16 +19,30 @@ binary and plugin paths, and nftables syntax. BNG daemons start first;
 accel-cmd must report the exact home listeners. Start CPEs separately for
 discovery capture, or add `--connect-all` to configure and wait for IPCP on
 each eligible CPE. Status reports CLI sessions, endpoint addresses, MTU,
-terminal, uptime, and per-client stopped or negotiating state.
+terminal, uptime, and the sessions visible on each available BNG.
+
+Healthcheck reports topology, access, listeners, CPE process state,
+negotiation, expected sessions and security policy. The fixture starts
+with clients expected disconnected. Connect records an expected session.
+An unexpectedly stopped or negotiating client fails session readiness
+until IPCP and the peer policy are ready. Disconnect records an expected
+stop and requires the interface, routes, state and sets to be gone.
+Suspended clients in the normal full profile are expected disconnected.
+A stopped BNG fails listener readiness while the other BNG's sessions
+remain visible.
 
 Changing operations use the existing root-only manifest and lifecycle lock.
 Container entrypoints remain non-root. Controlled UID 0 exec starts
 foreground daemons under a locked supervisor with PID start-time checks,
-bounded shutdown, and exit records. CPE hooks serialize updates, validate
-their generation and peer, and use nftables transactions to open or close
-forwarding and NAT. Stale ip-down events cannot clear a different generation
-or a successor's live tuple. Cleanup removes only the previous subscriber
-conntrack tuple in its namespace. The daemon and kernel release PPP routes
+parent and lock ownership, bounded shutdown, and exit records. The daemon
+receives a parent-death signal. CPE hooks serialize updates and associate
+the generation, process, PPP interface index and address pair. They update
+forwarding and NAT sets atomically and tie permissions to the current
+kernel interface index. A delayed ip-down leaves a successor's
+live tuple intact. Cleanup removes only the old LAN source, peer and
+translated address tuple in the CPE namespace, including TCP, UDP and
+ICMP. A failed firewall revoke disables the PPP interface. Conntrack
+errors leave state available for cleanup retry and block readiness. The daemon and kernel release PPP routes
 and IPCP allocations. The owned lab teardown stops workers before deleting
 containers. Failed configuration rolls back the owned deployment.
 
@@ -41,8 +55,8 @@ Separate explicit flags admit the exceptional six-session capacity test or
 select the smoke PAP and exhaustion scenarios.
 
 Capture reconnects the selected CPE to observe real daemon traffic. Its
-default report includes normalized PPPoE, LCP, authentication code, IPCP,
-IPv4 and MSS fields. Capture buffers live in a private instance-specific
+default report includes normalized PPPoE, control codes and identifiers,
+LCP/IPCP option fingerprints and safe fields, IPv4 and MSS. Capture buffers live in a private instance-specific
 temporary directory and are removed before the command returns.
 `--retain-raw` requires explicit selection and keeps private pcaps under
 ignored artifacts. PAP captures cannot be retained. Avoid sharing raw CHAP

@@ -128,3 +128,10 @@ exceptional six-session test requires `CAPACITY_FIXTURE=1`. The
 [session lifecycle](docs/operations/session-lifecycle.md) and
 [PPPoE contract](docs/protocols/pppoe.md) document service control, the
 temporary credential backend, and the evidence format.
+
+The acceptance suite correlates discovery and bidirectional LCP/IPCP
+with the live interfaces and daemon records. It checks peer traffic,
+blocked paths, and session cleanup. The temporary CHAP lookup lacks
+per-user circuit binding. Stage 05 requires circuit-aware RADIUS
+authorization and removal of the local backend. See the live status
+and dependency gates in [project status](docs/status.md).

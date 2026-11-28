@@ -14,15 +14,32 @@ numeric_ip() {
   '
 }
 clear_session() {
-  nft -f - <<'NFT'
+  rm -f "$root/ready"
+  if ! nft -f - <<'NFT'
 flush set inet isp_bng_baseline ppp_active
 flush set ip isp_ppp_nat active
+flush set inet isp_bng_baseline ppp_ifindex
+flush set ip isp_ppp_nat ppp_ifindex
 NFT
+  then
+    # A failed atomic flush can leave the previous allow set installed.
+    # Disable this namespace's owned PPP interface before returning the error.
+    ip link set dev ppp-lab down || ip link delete dev ppp-lab || :
+    printf '%s\n' "could not revoke PPP firewall permission" >&2
+    return 1
+  fi
   if [ -f "$root/session" ]; then
-    read -r _ _ _ old_local old_peer < "$root/session"
+    read -r _ _ _ old_local old_peer _ < "$root/session"
     # This deletion is restricted to the owned namespace and prior NAT tuple.
-    conntrack -D -f ipv4 -s "$lan_host" -d "$old_peer" --reply-dst "$old_local" \
-      >/dev/null 2>&1 || :
+    code=0
+    output=$(LC_ALL=C conntrack -D -f ipv4 -s "$lan_host" -d "$old_peer" \
+      --reply-dst "$old_local" 2>&1) || code=$?
+    case "$code:$output" in
+      0:*|1:*": 0 flow entries have been deleted.") ;;
+      *)
+        printf '%s\n' "$output" >&2
+        return 1 ;;
+    esac
     rm -f "$root/session"
   fi
 }
@@ -38,30 +55,44 @@ generation=$(cat "$root/generation")
 [ "$6" = "$generation" ] || exit 0
 pid=${PPPD_PID:?missing pppd process ID}
 case "$pid" in *[!0-9]*|'') exit 1 ;; esac
-state="$6 $pid $1 $4 $5"
+tuple="$6 $pid $1 $4 $5"
 case "$action" in
   up)
     local_number=$(numeric_ip "$4")
     first_number=$(numeric_ip "$first")
     last_number=$(numeric_ip "$last")
     [ "$local_number" -ge "$first_number" ] && [ "$local_number" -le "$last_number" ]
-    if [ -f "$root/session" ] && [ "$(cat "$root/session")" = "$state" ]; then
+    link=$(ip -o link show dev "$1")
+    index=${link%%:*}
+    case "$index" in *[!0-9]*|'') exit 1 ;; esac
+    state="$tuple $index"
+    if [ -f "$root/ready" ] && [ -f "$root/session" ] &&
+        [ "$(cat "$root/session")" = "$state" ]; then
       exit 0
     fi
     clear_session
     printf '%s\n' "$state" > "$root/session.new"
     # Make the session record available for cleanup even if the rule transaction fails.
     mv "$root/session.new" "$root/session"
-    nft -f - <<NFT
+    if ! nft -f - <<NFT
 add element inet isp_bng_baseline ppp_active { $peer }
 add element ip isp_ppp_nat active { $peer }
+add element inet isp_bng_baseline ppp_ifindex { $index }
+add element ip isp_ppp_nat ppp_ifindex { $index }
 NFT
+    then
+      clear_session
+      exit 1
+    fi
+    touch "$root/ready"
     ;;
   down)
     # A stale ip-down may share the interface name and address with its successor.
-    if [ -f "$root/session" ] && [ "$(cat "$root/session")" = "$state" ]; then
-      # On pppd persistent reconnect the PID and even IPs can repeat. A live
-      # successor still owns the interface tuple, so this event cannot clear it.
+    if [ -f "$root/session" ]; then
+      read -r old_generation old_pid old_iface old_local old_peer _ < "$root/session"
+      [ "$old_generation $old_pid $old_iface $old_local $old_peer" = "$tuple" ] || exit 0
+      # A persistent successor can own the same PID and address. Serialize
+      # repeated ip-up and delayed ip-down with the current interface tuple.
       if ! ip -4 -o addr show dev "$1" scope global up 2>/dev/null |
           grep -Fq "inet $4 peer $5/32 "; then
         clear_session

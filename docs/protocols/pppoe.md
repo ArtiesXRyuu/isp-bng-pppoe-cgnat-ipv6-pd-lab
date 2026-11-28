@@ -12,13 +12,24 @@ PADI timeout, and attempt options. Build and fixture startup validate the
 installed plugin path against the local ABI.
 
 Discovery EtherType `0x8863` carries PADI, PADO, PADR, PADS, and PADT.
-The harness verifies order, Host-Uniq, service, AC, VLAN, MAC endpoints,
-and non-zero PADS session ID. `0x8864` carries LCP, authentication, IPCP
-and IPv4. The Ethernet endpoints and ID identify the PPPoE context. The
-per-daemon CLI session identity is tracked separately. CHAP is required
-by the BNG's only enabled authentication module. CPE `noauth` means
-the CPE does not ask the BNG to authenticate itself. It still answers CHAP.
-The opt-in PAP smoke fixture is separate.
+Acceptance checks actual discovery in both directions on the CPE, access
+switch, aggregation, and home BNG ports. It verifies the PADI broadcast,
+Host-Uniq, service, AC and AC-Cookie correlation, MAC addresses, QinQ tag
+ordering, zero discovery IDs and the assigned PADS ID. Standby captures
+must show the forward PADI and silence from the standby AC. The session
+capture uses the same Ethernet endpoints and PPPoE ID. The per-daemon
+CLI session identity is tracked separately.
+
+The parser checks PPP control and option lengths. LCP and IPCP require
+an exact Configure-Ack for each peer's latest request, matching identifier
+and ordered option bytes. Negative replies invalidate the request. LCP
+verifies both 1492 MRUs and the BNG's request for CHAP-MD5. CHAP requires
+a matching BNG challenge, CPE response, and BNG result. The report stores
+codes and identifiers and omits authentication payloads. IPCP checks both
+wire addresses against accel-cmd and both point-to-point interfaces.
+The CPE answers the BNG's CHAP challenge without requiring mutual
+authentication. PAP remains a separate opt-in smoke fixture.
+
 
 ## Accel-PPP and address allocation
 
@@ -56,7 +67,17 @@ IPCP address. The BNG terminates peer-local traffic and has forwarding
 off. Management forwarding is blocked. The optional dnsmasq config
 is local-only and is not automatically started.
 
-Stage 05 replaces the temporary CHAP backend with RADIUS and removes
-the fixture files, flags, and fallback path. Stage 06 owns the second
-NAT and routing handoff. Stage 07 can enable IPv6CP and PD on the
-per-subscriber PPP session after its own IPv6 policy is present.
+The pinned `accel-pppd/extra/chap-secrets.c` backend looks up the username
+and secret independently of the inbound terminal. Home-only listeners
+limit which interfaces answer. Duplicate-session denial limits simultaneous
+use of one username. A free username with valid credentials can authenticate
+through another home terminal on the same BNG. The acceptance probe compares
+the real daemon outcome and terminal with packet and interface evidence.
+An inventory mismatch detected by healthcheck is an operational fault.
+
+Stage 05 requires circuit-aware RADIUS authorization using a trusted
+NAS-Port or equivalent terminal identity, mapped to the subscriber's
+allowed circuit. The cutover must remove the local backend, fixture
+credentials, and authorization flags and deny access when AAA is
+unavailable. Stage 06 owns the second NAT and routing handoff. Stage 07
+can enable IPv6CP and PD after its IPv6 policy is present.

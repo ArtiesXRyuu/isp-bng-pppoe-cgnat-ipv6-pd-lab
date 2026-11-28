@@ -155,7 +155,8 @@ def test_session_uses_real_cli_pool_and_endpoints(smoke):
         pppoe.checked_session({**entry, "inbound-if": "access0"}, smoke, "bng-01", None, None, 1492)
 
 
-def test_up_down_hooks_ignore_stale_events(tmp_path, monkeypatch):
+@pytest.fixture
+def session_hook(tmp_path, monkeypatch):
     root = tmp_path / "run"
     root.mkdir()
     (root / "network").write_text("192.168.1.10 100.64.0.1 100.64.0.10 100.64.0.119\n")
@@ -165,7 +166,26 @@ def test_up_down_hooks_ignore_stale_events(tmp_path, monkeypatch):
     for name in ("nft", "conntrack", "ip"):
         path = commands / name
         script = f'#!/bin/sh\nprintf "%s %s\\n" {name} "$*" >> "$HOOK_LOG"\n'
-        path.write_text(script + ('cat >> "$HOOK_LOG"\n' if name == "nft" else ""))
+        extras = {
+            "nft": (
+                'input=$(cat)\nprintf "%s\\n" "$input" >> "$HOOK_LOG"\n'
+                'case "$input" in add*) [ "${FAIL_ADD:-0}" = 0 ];; '
+                'flush*) [ "${FAIL_FLUSH:-0}" = 0 ];; esac\n'
+            ),
+            "conntrack": (
+                'case "${CONNTRACK:-ok}" in empty) '
+                'echo "conntrack: 0 flow entries have been deleted." >&2; exit 1;; '
+                'failed) echo "conntrack: Permission denied" >&2; exit 1;; esac\n'
+            ),
+            "ip": (
+                'case "$*" in "-o link show dev ppp-lab") '
+                'printf "%s: ppp-lab: <UP>\\n" "${IFINDEX:-11}";; '
+                '"-4 -o addr show dev ppp-lab scope global up") '
+                '[ "${LIVE:-0}" != 1 ] || '
+                'echo "11: ppp-lab inet 100.64.0.10 peer 100.64.0.1/32 scope global";; esac\n'
+            ),
+        }
+        path.write_text(script + extras[name])
         path.chmod(0o755)
     hook = tmp_path / "hook"
     hook.write_text(
@@ -177,18 +197,25 @@ def test_up_down_hooks_ignore_stale_events(tmp_path, monkeypatch):
     monkeypatch.setenv("PATH", f"{commands}:/usr/bin:/bin")
     monkeypatch.setenv("PPPD_PID", "123")
 
-    def run(event, generation):
-        subprocess.run(
-            ["sh", hook, event, "ppp-lab", "wan0", "0", "100.64.0.10", "100.64.0.1", generation],
-            check=True,
-            timeout=5,
+    def run(event, generation="new-generation", *, check=True):
+        args = (
+            []
+            if event == "cleanup"
+            else ["ppp-lab", "wan0", "0", "100.64.0.10", "100.64.0.1", generation]
         )
+        return subprocess.run(["sh", hook, event, *args], check=check, timeout=5).returncode
 
+    return run, root, log
+
+
+def test_up_down_hooks_ignore_stale_events(session_hook):
+    run, root, log = session_hook
     run("up", "new-generation")
     before = log.read_text()
     run("up", "new-generation")
     run("down", "old-generation")
-    assert log.read_text() == before and (root / "session").exists()
+    assert log.read_text().startswith(before) and "flush set" not in log.read_text()[len(before) :]
+    assert (root / "session").exists()
     run("down", "new-generation")
     assert not (root / "session").exists()
     assert (
@@ -197,16 +224,74 @@ def test_up_down_hooks_ignore_stale_events(tmp_path, monkeypatch):
     )
 
 
+def test_same_pid_and_address_reconnect_uses_new_ifindex(session_hook, monkeypatch):
+    run, root, log = session_hook
+    run("up")
+    monkeypatch.setenv("IFINDEX", "12")
+    run("up")
+    assert (root / "session").read_text().endswith(" 12\n")
+    assert log.read_text().count("conntrack -D") == 1
+    monkeypatch.setenv("LIVE", "1")
+    run("down")
+    assert (root / "ready").exists()
+    monkeypatch.setenv("LIVE", "0")
+    run("down")
+    run("down")
+    assert not (root / "session").exists()
+    assert log.read_text().count("conntrack -D") == 2
+
+
+@pytest.mark.parametrize("condition", ["FAIL_ADD", "FAIL_FLUSH", "CONNTRACK"])
+def test_hook_failure_is_visible_and_retryable(session_hook, monkeypatch, condition):
+    run, root, log = session_hook
+    if condition != "FAIL_ADD":
+        run("up")
+    monkeypatch.setenv(condition, "failed" if condition == "CONNTRACK" else "1")
+    assert run("up" if condition == "FAIL_ADD" else "cleanup", check=False) == 1
+    if condition == "FAIL_FLUSH":
+        assert "ip link set dev ppp-lab down" in log.read_text()
+    else:
+        assert not (root / "ready").exists()
+    if condition == "CONNTRACK":
+        assert (root / "session").exists()
+    monkeypatch.delenv(condition)
+    run("cleanup")
+    assert not (root / "session").exists()
+    run("up")
+    assert (root / "ready").exists()
+
+
+def test_conntrack_zero_matches_is_clean(session_hook, monkeypatch):
+    run, root, _ = session_hook
+    run("up")
+    monkeypatch.setenv("CONNTRACK", "empty")
+    run("cleanup")
+    assert not (root / "session").exists()
+
+
+def test_supervisor_rejects_unowned_pid_record(tmp_path):
+    root = tmp_path / "run"
+    root.mkdir()
+    program = tmp_path / "supervise"
+    program.write_text(
+        (ROOT / "images/pppoe/supervise").read_text().replace("root=/run/isp-pppoe", f"root={root}")
+    )
+    (root / "child").write_text("1 1 1 1\n")
+    assert subprocess.run(["sh", program, "status"], check=False, timeout=2).returncode == 1
+
+
 def test_parser_redacts_auth_payload():
     eth = bytes.fromhex((CLIENT + SERVER).replace(":", "")) + b"\x88\x64"
-    auth = b"\xc2\x23\x02\x01\x00\x10" + b"fixture-data"
+    value = b"fixture-data-123"
+    auth = control(0xC223, 2, 1, bytes([len(value)]) + value + b"lab")
     report = evidence.normalize(1, eth + struct.pack("!BBHH", 0x11, 0, 11, len(auth)) + auth)
     assert report["protocol"] == "CHAP" and report["code"] == 2 and report["sid"] == 11
     assert "fixture-data" not in json.dumps(report)
 
 
-def test_discovery_rejects_missing_pads_and_wrong_ac():
-    items = [
+@pytest.fixture
+def discovery_frames():
+    return [
         {
             "event": ev,
             "src": src,
@@ -223,6 +308,10 @@ def test_discovery_rejects_missing_pads_and_wrong_ac():
             ("PADS", SERVER, CLIENT),
         ]
     ]
+
+
+def test_discovery_rejects_missing_pads_and_wrong_ac(discovery_frames):
+    items = discovery_frames
     assert evidence.verify_discovery(items, CLIENT, "isp-bng-01") == ("abcd", SERVER, 8)
     with pytest.raises(LabError, match="missing ordered"):
         evidence.verify_discovery(items[:-1], CLIENT, "isp-bng-01")
@@ -270,27 +359,223 @@ def test_setup_failure_stops_started_workers_in_owned_fixture(tmp_path, monkeypa
     assert all(identity == "owned" for identity, _, _ in calls)
 
 
-def test_negotiation_requires_complete_context_and_mru():
-    sequence = [
-        ("LCP", 2, SERVER),
-        ("LCP", 2, CLIENT),
-        ("CHAP", 1, SERVER),
-        ("CHAP", 2, CLIENT),
-        ("CHAP", 3, SERVER),
-        ("IPCP", 2, CLIENT),
+def control(protocol, code, identifier, payload=b""):
+    return struct.pack("!HBBH", protocol, code, identifier, 4 + len(payload)) + payload
+
+
+@pytest.fixture
+def negotiation_frames():
+    mru = bytes.fromhex("010405d4")
+    chap = bytes.fromhex("0305c22305")
+    local = bytes.fromhex("03066440000a")
+    peer = bytes.fromhex("030664400001")
+    requests = [
+        (0xC021, 1, 7, SERVER, mru + chap),
+        (0xC021, 1, 8, CLIENT, mru),
+        (0xC021, 2, 7, CLIENT, mru + chap),
+        (0xC021, 2, 8, SERVER, mru),
+        (0xC223, 1, 9, SERVER, b"\x04testAC"),
+        (0xC223, 2, 9, CLIENT, b"\x10" + b"A" * 16 + b"lab"),
+        (0xC223, 3, 9, SERVER, b"fixture-only"),
+        (0x8021, 1, 10, CLIENT, local),
+        (0x8021, 1, 11, SERVER, peer),
+        (0x8021, 2, 10, SERVER, local),
+        (0x8021, 2, 11, CLIENT, peer),
     ]
-    frames = [
+    return [
         {
-            "protocol": proto,
-            "code": code,
-            "mru": 1492,
+            **evidence.ppp(control(proto, code, identifier, payload)),
             "sid": 9,
             "src": src,
             "dst": CLIENT if src == SERVER else SERVER,
         }
-        for proto, code, src in sequence
+        for proto, code, identifier, src, payload in requests
+    ]
+
+
+def test_negotiation_requires_complete_context_and_mru(negotiation_frames):
+    pair = ("100.64.0.10", "100.64.0.1")
+    assert evidence.verify_negotiation(negotiation_frames, CLIENT, SERVER, 9, pair) == pair
+    negotiation_frames[-1]["sid"] = 8
+    with pytest.raises(LabError, match="IPCP"):
+        evidence.verify_negotiation(negotiation_frames, CLIENT, SERVER, 9)
+
+
+@pytest.mark.parametrize(
+    ("index", "change", "message"),
+    [
+        (2, {"identifier": 45}, "LCP Configure-Ack"),
+        (2, {"options": "changed"}, "LCP Configure-Ack"),
+        (3, {"mru": 1500}, "LCP MRU"),
+        (2, {"auth": [0xC223, 0x80]}, "authentication option"),
+        (5, {"identifier": 45}, "CHAP response identifier"),
+        (4, {"src": CLIENT, "dst": SERVER}, "challenge direction"),
+        (6, {"src": CLIENT, "dst": SERVER}, "incorrect direction"),
+        (8, {"identifier": 45}, "IPCP Configure-Ack"),
+        (10, {"options": "changed"}, "IPCP Configure-Ack"),
+        (10, {"address": "0.0.0.0"}, "invalid IPCP"),
+    ],
+)
+def test_negotiation_rejects_conflicting_evidence(negotiation_frames, index, change, message):
+    negotiation_frames[index].update(change)
+    with pytest.raises(LabError, match=message):
+        evidence.verify_negotiation(negotiation_frames, CLIENT, SERVER, 9)
+
+
+def test_mixed_auth_attempt_cannot_reuse_response(negotiation_frames):
+    frames = (
+        negotiation_frames[:6]
+        + [{**negotiation_frames[4], "identifier": 10}, negotiation_frames[6]]
+        + negotiation_frames[7:]
+    )
+    with pytest.raises(LabError, match="unmatched CHAP result"):
+        evidence.verify_negotiation(frames, CLIENT, SERVER, 9)
+
+
+def test_ipcp_agrees_with_runtime_allocation(negotiation_frames):
+    with pytest.raises(LabError, match="wire addresses disagree"):
+        evidence.verify_negotiation(
+            negotiation_frames, CLIENT, SERVER, 9, ("100.64.0.11", "100.64.0.1")
+        )
+
+
+@pytest.mark.parametrize("code", [3, 4])
+def test_negative_configuration_requires_new_request(negotiation_frames, code):
+    first = negotiation_frames[7]
+    first_ack = negotiation_frames[9]
+    alternative = {**first, "identifier": 41, "options": "alternative"}
+    options = bytes.fromhex("03066440000b") if code == 3 else bytes.fromhex("03066440000a")
+    negative = {**first_ack, **evidence.ppp(control(0x8021, code, 10, options))}
+    frames = negotiation_frames[:7] + [
+        first,
+        negative,
+        alternative,
+        negotiation_frames[8],
+        {**first_ack, "identifier": 41, "options": "alternative"},
+        negotiation_frames[10],
     ]
     evidence.verify_negotiation(frames, CLIENT, SERVER, 9)
-    frames[-1]["sid"] = 8
-    with pytest.raises(LabError, match="IPCP"):
+    frames.remove(alternative)
+    with pytest.raises(LabError, match="IPCP Configure-Ack"):
         evidence.verify_negotiation(frames, CLIENT, SERVER, 9)
+
+
+def test_reject_cannot_change_request_option_bytes(negotiation_frames):
+    frames = negotiation_frames[:8]
+    frame = {
+        **negotiation_frames[9],
+        **evidence.ppp(control(0x8021, 4, 10, bytes.fromhex("03066440000b"))),
+    }
+    with pytest.raises(LabError, match="Configure-Reject options"):
+        evidence.verify_negotiation([*frames, frame], CLIENT, SERVER, 9)
+
+
+@pytest.mark.parametrize(
+    ("packet", "error"),
+    [
+        (bytes.fromhex("c0210104"), "truncated"),
+        (bytes.fromhex("c0210104000a010405d4"), "control length"),
+        (bytes.fromhex("c02101040002010405d4"), "control length"),
+        (control(0xC021, 1, 1, bytes.fromhex("0100")), "option length"),
+        (control(0xC021, 1, 1, bytes.fromhex("010305")), "LCP MRU"),
+        (control(0x8021, 1, 1, bytes.fromhex("0305644000")), "IPCP address"),
+        (control(0xC223, 2, 1, b"\x12testAC"), "CHAP value length"),
+        (control(0xC223, 2, 1, b"\x03testAC"), "CHAP-MD5 response"),
+        (control(0xC023, 1, 1, b"\x03abc\x05test"), "PAP password"),
+    ],
+)
+def test_ppp_rejects_malformed_packets(packet, error):
+    with pytest.raises(LabError, match=error):
+        evidence.ppp(packet)
+
+
+@pytest.mark.parametrize(
+    ("index", "change"),
+    [
+        (0, {"dst": SERVER}),
+        (0, {"sid": 8}),
+        (1, {"src": "ff:ff:ff:ff:ff:ff"}),
+        (1, {"sid": 8}),
+        (2, {"dst": CLIENT}),
+        (2, {"cookie": "other-cookie"}),
+        (3, {"sid": 0xFFFF}),
+        (3, {"host_uniq": "later"}),
+    ],
+)
+def test_invalid_rfc2516_discovery(discovery_frames, index, change):
+    discovery_frames[index].update(change)
+    with pytest.raises(LabError):
+        evidence.verify_discovery(discovery_frames, CLIENT, "isp-bng-01", "abcd", SERVER)
+
+
+def test_discovery_validates_retries_and_rejects_spliced_attempts(discovery_frames):
+    padi, pado, padr, pads = discovery_frames
+    verify = evidence.verify_discovery
+    assert (
+        verify(
+            [padi, padi, pado, pado, padr, padr, pads, pads], CLIENT, "isp-bng-01", "abcd", SERVER
+        )[2]
+        == 8
+    )
+    with pytest.raises(LabError, match="missing ordered PADR"):
+        verify([padi, pado, padr, padi, pado, pads], CLIENT, "isp-bng-01", "abcd", SERVER)
+    with pytest.raises(LabError, match="conflicting PADS"):
+        verify([*discovery_frames, {**pads, "sid": 9}], CLIENT, "isp-bng-01", "abcd", SERVER)
+
+
+def test_cannot_use_same_sid_after_another_discovery_attempt(discovery_frames, negotiation_frames):
+    break_marker = {**discovery_frames[0], "host_uniq": "next"}
+    frames = discovery_frames + negotiation_frames[:7] + [break_marker] + negotiation_frames[7:]
+    matching = evidence.after_pads(frames, ("abcd", SERVER, 8))
+    assert matching == negotiation_frames[:7]
+
+
+@pytest.mark.parametrize("mutation", ["mss", "value", "interface", "rule-order", "hook", "policy"])
+def test_firewall_check_detects_direction_scope_or_hook_mutation(smoke, mutation):
+    circuit = smoke["subscribers"]["SUB-001"]
+    table, chain = "isp_bng_baseline", "ppp_forward"
+    wanted = pppoe.policy_rules(pppoe.cpe_rules(circuit), "inet", table, chain)
+    actual = list(wanted)
+    metadata = {"family": "inet", "table": table, "name": chain}
+    if mutation == "mss":
+        del actual[1]
+    elif mutation == "value":
+        actual[1] = actual[1].replace("> 1452", "> 1400")
+    elif mutation == "interface":
+        actual[1] = actual[1].replace('iifname "ppp-lab"', 'iifname "eth0"')
+    elif mutation == "rule-order":
+        actual[0], actual[1] = actual[1], actual[0]
+    elif mutation == "hook":
+        metadata["hook"] = "postrouting"
+    else:
+        metadata["policy"] = "accept"
+
+    def show(_node, _nft, option, *_):
+        data = (
+            json.dumps({"nftables": [{"chain": metadata}]}) if option == "-j" else "\n".join(actual)
+        )
+        return SimpleNamespace(stdout=data)
+
+    fixture = SimpleNamespace(exec=show)
+    with pytest.raises(LabError, match="policy"):
+        pppoe.Fixture.policy_chain(fixture, circuit["cpe"], "inet", table, chain, None, wanted)
+
+
+def test_status_keeps_other_bng_and_checks_expected_clients(smoke):
+    book = deepcopy(smoke)
+    book["bngs"]["bng-02"] = {}
+    session = {"subscriber": "SUB-001", "local": "100.64.0.10"}
+    fixture = SimpleNamespace(
+        book=book,
+        state=lambda: {"capacity": False},
+        listeners_ready=lambda node: node == "bng-01",
+        sessions=lambda bngs: [session] if bngs == ("bng-01",) else [],
+        started=lambda node: node == "cpe-01",
+        disconnected=lambda sub: sub == "SUB-002",
+        exec=lambda *_, **__: SimpleNamespace(stdout="expect-up\n", returncode=1),
+    )
+    result = pppoe.Fixture.status(fixture)
+    assert result["bngs"] == {"bng-01": "ready", "bng-02": "unavailable"}
+    assert result["sessions"] == [session]
+    assert result["clients"]["SUB-001"]["ready"]
+    assert not result["clients"]["SUB-002"]["ready"]

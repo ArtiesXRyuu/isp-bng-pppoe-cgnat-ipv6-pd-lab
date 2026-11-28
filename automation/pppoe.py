@@ -83,10 +83,13 @@ def private_file(execute, row, path, content):
 def cpe_rules(circuit):
     host, lan = circuit["host_ip"], circuit["lan"]
     table = "inet isp_bng_baseline"
-    outbound = f'iifname "{lan}" oifname "{PPP_DEVICE}" ip saddr {host} ip daddr @ppp_active'
+    outbound = (
+        f'iifname "{lan}" oifname "{PPP_DEVICE}" ip saddr {host} ip daddr @ppp_active '
+        "meta oif @ppp_ifindex"
+    )
     inbound = (
         f'iifname "{PPP_DEVICE}" oifname "{lan}" ip saddr @ppp_active ip daddr {host} '
-        "ct state established,related"
+        "meta iif @ppp_ifindex ct state established,related"
     )
     clamp = (
         f"tcp flags & syn == syn tcp option maxseg size > {TCP_MSS} "
@@ -95,19 +98,30 @@ def cpe_rules(circuit):
     return "\n".join(
         (
             f"add set {table} ppp_active {{ type ipv4_addr; }}",
+            f"add set {table} ppp_ifindex {{ type iface_index; }}",
             f"add chain {table} ppp_forward",
             f"insert rule {table} forward jump ppp_forward",
-            f'add rule {table} output oifname "{PPP_DEVICE}" ip daddr != @ppp_active drop',
+            f"add counter {table} ppp_lan_drop",
+            f"add counter {table} ppp_output_drop",
+            f'add rule {table} output oifname "{PPP_DEVICE}" ip daddr @ppp_active '
+            "meta oif @ppp_ifindex accept",
+            f'add rule {table} output oifname "{PPP_DEVICE}" counter name "ppp_output_drop" drop',
+            f'add rule {table} input iifname "{PPP_DEVICE}" ip saddr @ppp_active '
+            "meta iif @ppp_ifindex accept",
+            f'add rule {table} input iifname "{PPP_DEVICE}" drop',
             f"add rule {table} ppp_forward {outbound} {clamp}",
             f"add rule {table} ppp_forward {inbound} {clamp}",
             f"add rule {table} ppp_forward {outbound} "
             "ct state new,established,related counter accept",
             f"add rule {table} ppp_forward {inbound} counter accept",
+            f'add rule {table} ppp_forward iifname "{lan}" counter name "ppp_lan_drop" drop',
+            f'add rule {table} ppp_forward iifname "{PPP_DEVICE}" counter drop',
             "add table ip isp_ppp_nat",
             "add set ip isp_ppp_nat active { type ipv4_addr; }",
+            "add set ip isp_ppp_nat ppp_ifindex { type iface_index; }",
             "add chain ip isp_ppp_nat srcnat { type nat hook postrouting priority srcnat; }",
             f'add rule ip isp_ppp_nat srcnat oifname "{PPP_DEVICE}" ip saddr {host} '
-            "ip daddr @active counter masquerade",
+            "ip daddr @active meta oif @ppp_ifindex counter masquerade",
             "",
         )
     )
@@ -118,6 +132,9 @@ def bng_rules(bng):
         'add rule inet isp_bng_baseline input iifname "ppp*" '
         f"ip daddr != {bng['peer']} counter drop\n"
         'add rule inet isp_bng_baseline input iifname "ppp*" meta nfproto ipv6 counter drop\n'
+        'add rule inet isp_bng_baseline output oifname "ppp*" '
+        f"ip saddr != {bng['peer']} counter drop\n"
+        'add rule inet isp_bng_baseline output oifname "ppp*" meta nfproto ipv6 counter drop\n'
     )
 
 
@@ -238,9 +255,14 @@ class Fixture:
         self.docker("exec", "-d", "--user", "0:0", self.rows[node]["Id"], HELPER, role)
 
     def stop(self, node, fault=False):
-        self.worker(node, "fault-kill" if fault else "stop")
+        require(
+            self.worker(node, "fault-kill" if fault else "stop").returncode == 0,
+            f"{node}: could not signal supervised worker",
+        )
         # Wait on the supervisor lock too, including final CPE hook cleanup.
-        self.exec(node, "flock", "-w", "12", f"{RUN_DIR}/process.lock", "true")
+        cpe = any(row["cpe"] == node for row in self.book["subscribers"].values())
+        cleanup = [HELPER, "cleanup-stopped"] if cpe else ["true"]
+        self.exec(node, "flock", "-w", "12", f"{RUN_DIR}/process.lock", *cleanup)
 
     def state(self):
         require(self.meta.exists(), "PPP fixture is not configured")
@@ -251,6 +273,7 @@ class Fixture:
     def probe(self):
         gate(load_lock(), "deploy")
         for node in set(self.book["bngs"]) | {r["cpe"] for r in self.book["subscribers"].values()}:
+            self.exec(node, "setpriv", "--pdeathsig", "KILL", "true")
             status = self.exec(node, "cat", "/proc/self/status").stdout
             caps = re.search(r"^CapEff:\s*([0-9a-f]+)$", status, re.M)
             mask = (1 << 12) | (1 << 13)
@@ -322,6 +345,7 @@ class Fixture:
                     self.execute, self.rows[node], name, f"{sub} {bng['ac']} {password} *\n"
                 )
                 self.exec(node, "nft", "-f", "-", input_text=cpe_rules(circuit))
+                self.exec(node, HELPER, "expect-down")
                 # Docker mounts proc/sys read-only. This affects just the owned CPE namespace.
                 namespace_run(self.rows[node], "sysctl", "-w", "net.ipv4.ip_forward=1")
                 self.exec(
@@ -362,7 +386,7 @@ class Fixture:
         require(not found - wanted, f"{bng}: unexpected PPPoE listener")
         return found == wanted and self.started(bng)
 
-    def connect(self, sub, *, once=False, service=SERVICE, user=None):
+    def connect(self, sub, *, once=False, service=SERVICE, user=None, expected=True):
         meta = self.state()
         circuit = self.book["subscribers"][sub]
         node = circuit["cpe"]
@@ -380,16 +404,20 @@ class Fixture:
             user=user,
         )
         private_file(self.execute, self.rows[node], f"{RUN_DIR}/client.peer", config)
+        expected &= meta["capacity"] or circuit["account_status"] == "active"
+        self.exec(node, "rm", "-f", f"{RUN_DIR}/exit")
+        self.exec(node, HELPER, "expect-up" if expected else "expect-down")
         self.start(node, "cpe")
+        return token
 
     def address(self, node, iface):
         result = self.exec(node, "ip", "-j", "-4", "addr", "show", "dev", iface, check=False)
         return address_pair(json.loads(result.stdout)) if result.returncode == 0 else None
 
-    def sessions(self):
-        self.state()
+    def sessions(self, bngs=None):
+        meta = self.state()
         sessions = []
-        for name in self.book["bngs"]:
+        for name in self.book["bngs"] if bngs is None else bngs:
             require(
                 self.listeners_ready(name), f"{name}: PPPoE daemon or exact listeners unavailable"
             )
@@ -402,11 +430,12 @@ class Fixture:
                 node = self.book["subscribers"][sub]["cpe"]
                 require(self.started(node), f"{sub}: pppd is stopped")
                 require(
-                    self.state()["capacity"]
-                    or self.book["subscribers"][sub]["account_status"] == "active",
+                    meta["capacity"] or self.book["subscribers"][sub]["account_status"] == "active",
                     f"{sub}: suppressed subscriber appears in the active session table",
                 )
                 link = self.exec(node, "ip", "-j", "link", "show", "dev", PPP_DEVICE)
+                client_link = json.loads(link.stdout)[0]
+                require("UP" in client_link["flags"], f"{node}: PPP interface is down")
                 bng_link = self.exec(name, "ip", "-j", "link", "show", "dev", entry["ifname"])
                 require(
                     json.loads(bng_link.stdout)[0]["mtu"] == PPP_IP_MTU,
@@ -418,9 +447,9 @@ class Fixture:
                     name,
                     self.address(node, PPP_DEVICE),
                     self.address(name, entry["ifname"]),
-                    json.loads(link.stdout)[0]["mtu"],
+                    client_link["mtu"],
                 )
-                self.validate_cpe(session)
+                self.validate_cpe(session, client_link["ifindex"])
                 sessions.append(session)
         require(
             len({s["subscriber"] for s in sessions}) == len(sessions)
@@ -430,7 +459,7 @@ class Fixture:
         return sessions
 
     def active_set(self, node, family, table, name):
-        dump = self.exec(node, "nft", "-j", "list", "set", family, table, name)
+        dump = self.exec(node, "nft", "-j", "-n", "list", "set", family, table, name)
         return next(
             s["set"].get("elem", []) for s in json.loads(dump.stdout)["nftables"] if "set" in s
         )
@@ -439,17 +468,27 @@ class Fixture:
         return (
             self.active_set(node, "inet", "isp_bng_baseline", "ppp_active"),
             self.active_set(node, "ip", "isp_ppp_nat", "active"),
+            self.active_set(node, "inet", "isp_bng_baseline", "ppp_ifindex"),
+            self.active_set(node, "ip", "isp_ppp_nat", "ppp_ifindex"),
         )
 
-    def validate_cpe(self, session):
+    def validate_cpe(self, session, ifindex):
         node, peer = session["cpe"], session["peer"]
+        require(
+            self.exec(node, "test", "-f", f"{RUN_DIR}/ready", check=False).returncode == 0,
+            f"{node}: PPP hook did not complete",
+        )
         routes = self.routes(node)
         require(
             len(routes) == 1 and routes[0]["dev"] == PPP_DEVICE,
             f"{node}: expected a single PPP default route",
         )
+        forward_peer, nat_peer, forward_link, nat_link = self.ppp_sets(node)
+        # nft 1.0.9 prints known interface indexes as names, even in numeric JSON.
         require(
-            all(values == [peer] for values in self.ppp_sets(node)),
+            forward_peer == nat_peer == [peer]
+            and forward_link == nat_link
+            and forward_link in ([PPP_DEVICE], [str(ifindex)]),
             f"{node}: inactive or unexpected PPP forwarding or NAT address",
         )
 
@@ -462,13 +501,20 @@ class Fixture:
             self.address(node, PPP_DEVICE) is None
             and not self.routes(node)
             and not any(self.ppp_sets(node))
+            and self.exec(
+                node, "test", "!", "-f", f"{RUN_DIR}/cleanup-failed", check=False
+            ).returncode
+            == 0
+            and self.exec(node, "test", "!", "-f", f"{RUN_DIR}/ready", check=False).returncode == 0
             and self.exec(node, "test", "!", "-f", f"{RUN_DIR}/session", check=False).returncode
             == 0
         )
 
     def disconnect(self, sub):
         circuit = self.book["subscribers"][sub]
-        self.stop(circuit["cpe"])
+        node = circuit["cpe"]
+        self.exec(node, HELPER, "expect-down")
+        self.stop(node)
         poll(lambda: self.disconnected(sub), f"{sub} route and NAT cleanup")
         if self.started(circuit["home"]):
 
@@ -481,65 +527,168 @@ class Fixture:
             poll(gone, f"{sub} BNG termination")
 
     def status(self):
-        self.state()
-        bngs = {
-            name: "ready" if self.listeners_ready(name) else "unavailable"
-            for name in self.book["bngs"]
-        }
-        active = self.sessions() if all(state == "ready" for state in bngs.values()) else []
+        meta = self.state()
+        active, bngs, errors = [], {}, {}
+        for name in self.book["bngs"]:
+            try:
+                if self.listeners_ready(name):
+                    bngs[name] = "ready"
+                    active.extend(self.sessions((name,)))
+                else:
+                    bngs[name] = "unavailable"
+            except LabError as exc:
+                bngs[name] = "invalid"
+                errors[name] = str(exc)
+        if len({s["subscriber"] for s in active}) != len(active) or len(
+            {s["local"] for s in active}
+        ) != len(active):
+            errors["sessions"] = "duplicate active username or IPCP address"
         live = {entry["subscriber"] for entry in active}
         peers = {}
         for sub, row in self.book["subscribers"].items():
             node = row["cpe"]
             result = self.exec(node, "cat", f"{RUN_DIR}/exit", check=False)
+            intent = self.exec(node, "cat", f"{RUN_DIR}/expected", check=False).stdout.strip()
             running = self.started(node)
+            suspended = not meta["capacity"] and row["account_status"] != "active"
+            expected = "suspended" if suspended else intent
+            observed = "IPCP READY" if sub in live else "NEGOTIATING" if running else "STOPPED"
+            ready = (
+                intent == "expect-up"
+                and not suspended
+                and sub in live
+                and running
+                or expected in {"expect-down", "suspended"}
+                and not running
+                and sub not in live
+                and self.disconnected(sub)
+            )
             peers[sub] = {
+                "expected": expected or "missing intent",
                 "pppd_running": running,
-                "readiness": "IPCP READY"
-                if sub in live
-                else "NEGOTIATING"
-                if running
-                else "STOPPED",
+                "negotiation": observed,
+                "ready": ready,
                 "exit_code": int(result.stdout) if result.returncode == 0 else None,
             }
-        return {"sessions": active, "clients": peers, "bngs": bngs}
+        return {"sessions": active, "clients": peers, "bngs": bngs, "errors": errors}
 
     def verify_policy(self):
         for circuit in self.book["subscribers"].values():
             name = circuit["cpe"]
-            for family, table, chain in (
-                ("inet", "isp_bng_baseline", "ppp_forward"),
-                ("ip", "isp_ppp_nat", "srcnat"),
-            ):
-                rules = self.exec(name, "nft", "-s", "list", "chain", family, table, chain).stdout
-                # The forwarding paths are tied to the peer set and the exact HOST address.
-                wanted = [
-                    rule.split(f"add rule {family} {table} {chain} ", 1)[1]
-                    for rule in cpe_rules(circuit).splitlines()
-                    if rule.startswith(f"add rule {family} {table} {chain} ")
-                ]
-                normalized = normalized_policy(rules)
-                for line in wanted:
-                    if "tcp option" in line:
-                        require(
-                            "tcp option maxseg size" in normalized and str(TCP_MSS) in normalized,
-                            f"{name}: MSS clamp missing",
-                        )
-                    else:
-                        require(
-                            line in normalized, f"{name}: staged forwarding or NAT rule missing"
-                        )
-            baseline = self.exec(
-                name, "nft", "-s", "list", "chain", "inet", "isp_bng_baseline", "forward"
-            ).stdout
-            require(
-                "policy drop" in baseline and "jump ppp_forward" in baseline,
-                f"{name}: default-drop or scoped forwarding attachment missing",
+            desired = cpe_rules(circuit)
+            self.policy_chain(
+                name,
+                "inet",
+                "isp_bng_baseline",
+                "forward",
+                ("filter", "forward", 0, "drop"),
+                ["jump ppp_forward"],
             )
+            self.policy_chain(
+                name,
+                "inet",
+                "isp_bng_baseline",
+                "ppp_forward",
+                None,
+                policy_rules(desired, "inet", "isp_bng_baseline", "ppp_forward"),
+            )
+            self.policy_chain(
+                name,
+                "ip",
+                "isp_ppp_nat",
+                "srcnat",
+                ("nat", "postrouting", 100, "accept"),
+                policy_rules(desired, "ip", "isp_ppp_nat", "srcnat"),
+            )
+            self.verify_endpoint_chains(name, desired)
+            for family, table, setting, datatype in (
+                ("inet", "isp_bng_baseline", "ppp_active", "ipv4_addr"),
+                ("ip", "isp_ppp_nat", "active", "ipv4_addr"),
+                ("inet", "isp_bng_baseline", "ppp_ifindex", "iface_index"),
+                ("ip", "isp_ppp_nat", "ppp_ifindex", "iface_index"),
+            ):
+                data = self.exec(name, "nft", "-j", "list", "set", family, table, setting).stdout
+                sets = [item["set"] for item in json.loads(data)["nftables"] if "set" in item]
+                require(
+                    len(sets) == 1
+                    and all(
+                        sets[0].get(key) == value
+                        for key, value in {
+                            "family": family,
+                            "table": table,
+                            "name": setting,
+                            "type": datatype,
+                        }.items()
+                    ),
+                    f"{name}: unexpected active address set",
+                )
+        for name, bng in self.book["bngs"].items():
+            self.verify_endpoint_chains(name, bng_rules(bng))
+            self.policy_chain(
+                name, "inet", "isp_bng_baseline", "forward", ("filter", "forward", 0, "drop"), []
+            )
+
+    def verify_endpoint_chains(self, node, desired):
+        for chain, priority in (("input", 0), ("output", -150)):
+            self.policy_chain(
+                node,
+                "inet",
+                "isp_bng_baseline",
+                chain,
+                ("filter", chain, priority, "accept"),
+                policy_rules(desired, "inet", "isp_bng_baseline", chain),
+                baseline=True,
+            )
+
+    def policy_chain(self, node, family, table, chain, hook, wanted, *, baseline=False):
+        dump = self.exec(node, "nft", "-j", "list", "chain", family, table, chain).stdout
+        chains = [item["chain"] for item in json.loads(dump)["nftables"] if "chain" in item]
+        require(
+            len(chains) == 1
+            and tuple(chains[0].get(key) for key in ("family", "table", "name"))
+            == (family, table, chain),
+            f"{node}: unexpected {chain} identity",
+        )
+        metadata = tuple(chains[0].get(key) for key in ("type", "hook", "prio", "policy"))
+        require(metadata == (hook or (None,) * 4), f"{node}: unexpected {chain} hook or policy")
+        # The text renderer exists for all pinned nft expressions, including TCP option writes.
+        # Compare complete rules in order, while ignoring counter values and formatting.
+        dump = self.exec(node, "nft", "-s", "list", "chain", family, table, chain).stdout
+        actual = chain_rules(dump)
+        if baseline:
+            prefixes = (
+                ('iifname "eth0" ',) if chain == "input" else ('oifname "eth0" ', 'oifname "lo" ')
+            )
+            require(
+                all(rule.startswith(prefixes) for rule in actual[: -len(wanted)]),
+                f"{node}: unexpected rules before {chain} restrictions",
+            )
+            actual = actual[-len(wanted) :]
+        require(
+            actual == [normalized_policy(rule) for rule in wanted],
+            f"{node}: {chain} rules differ from scoped policy",
+        )
+
+
+def policy_rules(script, family, table, chain):
+    prefix = f"add rule {family} {table} {chain} "
+    return [line.removeprefix(prefix) for line in script.splitlines() if line.startswith(prefix)]
+
+
+def chain_rules(dump):
+    return [
+        normalized_policy(rule)
+        for line in dump.splitlines()
+        if (rule := line.strip()) and not rule.startswith(("table ", "chain ", "type ", "}"))
+    ]
 
 
 def normalized_policy(rule):
     rule = " ".join(rule.split())
+    rule = re.sub(r"counter packets \d+ bytes \d+", "counter", rule)
+    rule = rule.replace("tcp flags & syn == syn", "tcp flags & syn syn")
+    rule = rule.replace("tcp flags syn", "tcp flags & syn syn")
+    rule = re.sub(r"\bmeta (iif|oif) ", r"\1 ", rule)
 
     def states(match):
         return "ct state " + ",".join(sorted(state.strip() for state in match[1].split(",")))

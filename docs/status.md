@@ -96,9 +96,12 @@ and the home-only Accel-PPP binding contract.
 The code provides secret-free profile rendering, a private opt-in
 authentication fixture, PPP supervision and cleanup, and normalized
 wire acceptance tooling. Accel-PPP compiled offline from the pinned
-source. All 157 unit tests passed, including the existing 141 and 16 new tests.
-Actual Stage 04 runtime acceptance requires a verified Ubuntu
-snapshot and an isolated rootful runtime with PPP and namespace support.
+source. Static hardening adds stricter discovery and PPP verification,
+peer-only packet and counter probes, session expectation tracking and
+scoped cleanup failure handling. The earlier Stage 04 run passed 157 unit
+tests. This environment's preflight reports unresolved Ubuntu Snapshot and
+package pins, rootless Docker, missing Containerlab, missing /dev/ppp,
+missing kernel features, and insufficient namespace capabilities.
 
 | Acceptance | Status |
 | --- | --- |
@@ -110,5 +113,7 @@ snapshot and an isolated rootful runtime with PPP and namespace support.
 
 Stage 02 and Stage 03 live statuses are unchanged. Image vulnerability
 scanning and later-stage protocols remain NOT RUN. Stage 05 requires a
-runtime-verified PPPoE baseline before replacing the local fixture with
-RADIUS.
+runtime-verified PPPoE baseline and NAS-Port or equivalent circuit
+authorization before replacing the local fixture with RADIUS. The pinned
+local CHAP backend has no circuit-binding check. The wrong-circuit live
+probe is blocked by the same runtime prerequisites.

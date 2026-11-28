@@ -503,26 +503,36 @@ def healthcheck(path, plan, info):
                 ping(first, MANAGEMENT_DEVICE, peer["management_ip"]).returncode == 0,
                 f"management ping to {peer['id']} failed",
             )
+    print(f"{plan['profile']} topology PASS: {len(rows)} nodes, {len(plan['links'])} links")
+    if (path / "access-stage03").exists():
+        validate_access_state(path, plan, info)
+        print("Layer 2 access readiness PASS")
+    else:
+        print("Stage 03 access state NOT RUN for this existing Stage 02 instance")
     fixture = None
     if (path / "pppoe.json").exists():
         from automation.pppoe import Fixture
 
         fixture = Fixture(path, plan["profile"], rows, execute, docker)
-        fixture.verify_policy()
-        status = fixture.status()
-        print("PPP service state:", json.dumps(status))
-        require(
-            all(value == "ready" for value in status["bngs"].values()),
-            "PPP service readiness failed",
-        )
     check_isolation(plan, rows, fixture)
-    if (path / "access-stage03").exists():
-        validate_access_state(path, plan, info)
+    if fixture:
+        status = fixture.status()
+        print(
+            "PPP listeners, CPE processes, negotiation and expected sessions:", json.dumps(status)
+        )
+        fixture.verify_policy()
+        print("PPP security policy readiness PASS")
+        require(
+            all(value == "ready" for value in status["bngs"].values()) and not status["errors"],
+            "PPP listener or session inventory readiness failed",
+        )
+        require(
+            all(client["ready"] for client in status["clients"].values()),
+            "expected PPP subscriber-session readiness failed",
+        )
     else:
-        print("Stage 03 access state NOT RUN for this existing Stage 02 instance")
-    for name, node in plan["nodes"].items():
-        print(f"{name}: {service_status(node['role'])}; service readiness NOT RUN")
-    print(f"{plan['profile']} topology PASS: {len(rows)} nodes, {len(plan['links'])} links")
+        for name, node in plan["nodes"].items():
+            print(f"{name}: {service_status(node['role'])}; service readiness NOT RUN")
 
 
 def deploy(path, plan, inventory):

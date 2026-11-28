@@ -74,13 +74,23 @@ evidence. Results record the profile, acceptance ID, and per-circuit path.
 
 | ID | Required live evidence |
 | --- | --- |
-| P01 | Real PADI/PADO/PADR/PADS sequence, correct AC, service name and VLAN, scoped session ID, and no standby response |
-| P02 | LCP and CHAP, IPCP success, peer connectivity and matching CLI/interface/address records |
-| P03 | Wrong password, unknown user, invalid service, and suspended subscriber in the normal full fixture; no PPP routes or active NAT sets after failure |
-| P04 | Controlled disconnect or PADT, reconnect, LCP echo timeout, SIGKILL cleanup, and duplicate username rejection |
-| P05 | Two concurrent smoke sessions or six in the separately authorized capacity fixture, with unique IPs, MTU/MRU, DF ping boundary, MSS and CPE NAT evidence |
+| P01 | Actual PADI/PADO/PADR/PADS across both directions of the subscriber path, exact circuit tags and session context, and standby PADI without a reply |
+| P02 | Matching LCP and IPCP requests and ACKs in both directions, CHAP identifiers and directions, and wire allocation matching the CLI and both interfaces |
+| P03 | CHAP denial for wrong password, unknown user and normal-policy suspension, invalid Service-Name discovery, and a separate wrong-circuit admission observation with valid credentials and no duplicate session |
+| P04 | Duplicate identity denial, graceful shutdown, LCP echo timeout, CPE and BNG daemon failure, reconnect and scoped TCP/UDP/ICMP NAT cleanup |
+| P05 | Unique concurrent allocations, IPv4 DF boundary, both MSS directions, unchanged smaller MSS, peer-only NAT and cross-subscriber isolation |
 
-Normal full policy is evaluated separately with five eligible subscribers.
-Opt-in smoke variants `POOL_TEST=1` and `PAP_TEST=1` exercise the one-address
-pool and isolated PAP fixture. These variants preserve the acceptance status
-of unexecuted tests. Default unit/CI checks do not deploy the lab.
+The acceptance suite checks HOST and CPE isolation while active, after
+authentication failure, after graceful disconnect, after CPE SIGKILL,
+after BNG daemon loss, after reconnect, and with suspension. It uses
+captured HOST LAN ingress, absent unauthorized egress, scoped counters,
+and verified routes. The other LAN receives a temporary unique test
+address because subscriber LAN prefixes overlap. IPv4 and IPv6 management
+canaries require counter increments, and IPv6 route restrictions remain
+part of the lifecycle check.
+
+Smoke, normal full policy with five eligible accounts, and the exceptional
+six-session capacity run label their results separately. Opt-in smoke
+variants `POOL_TEST=1` and `PAP_TEST=1` exercise the one-address pool and the
+PAP fixture. Default unit checks exercise packet and failure fixtures
+without deploying the lab.
