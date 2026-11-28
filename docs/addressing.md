@@ -72,3 +72,8 @@ Stage 03 introduces no new IP addresses. The access bridges, CPE WANs,
 trunks, and BNG VLAN termination interfaces are unnumbered. Management,
 subscriber LAN, and transit addressing remain in the central inventory.
 The [access architecture](architecture/l2-access.md) describes the Layer 2 map.
+
+Stage 04 allocates the existing per-BNG pool addresses dynamically with
+IPCP. Each PPP node receives a local and remote /32 endpoint. The CPE's
+first-stage NAT uses the negotiated local address. The BNG's peer address
+is excluded from the allocator. [Pool and MTU contract](protocols/pppoe.md)

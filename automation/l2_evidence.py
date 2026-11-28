@@ -117,7 +117,7 @@ def stop_captures(workers):
             proc.wait(2)
 
 
-def verify_capture(path, log, count):
+def verify_capture(path, log, count, linktypes=(1,)):
     text = log.read_text(errors="replace")
     captured = re.search(r"(?m)^(\d+) packets? captured$", text)
     dropped = re.search(r"(?m)^(\d+) packets? dropped by kernel$", text)
@@ -125,7 +125,7 @@ def verify_capture(path, log, count):
         captured and dropped and int(dropped[1]) == 0,
         f"{path}: incomplete capture or kernel capture drops",
     )
-    observed = sum(1 for _ in frames(path))
+    observed = sum(1 for _ in packets(path, linktypes))
     ensure(
         observed == int(captured[1]) and observed < count,
         f"{path}: pcap packet count mismatch or capture limit reached",
@@ -133,7 +133,7 @@ def verify_capture(path, log, count):
 
 
 @contextmanager
-def recording(directory, rows, points, seconds=12, count=256, ready_timeout=8):
+def recording(directory, rows, points, seconds=12, count=256, ready_timeout=8, linktypes=(1,)):
     ensure(
         1 <= seconds <= 60 and 1 <= ready_timeout <= 20 and 1 <= count <= 4096,
         "capture duration/count/readiness outside safe bounds",
@@ -176,7 +176,7 @@ def recording(directory, rows, points, seconds=12, count=256, ready_timeout=8):
             for (proc, log), path in zip(workers, paths.values(), strict=True):
                 remaining = max(0, started + hard_limit - time.monotonic())
                 ensure(proc.wait(remaining) == 0, f"capture failed: {log.read_text()}")
-                verify_capture(path, log, count)
+                verify_capture(path, log, count, linktypes)
         finally:
             stop_captures(workers)
 
@@ -201,6 +201,10 @@ def capture_one(access, rows, instance, args):
 
 
 def frames(path):
+    return (frame for _, frame in packets(path))
+
+
+def packets(path, linktypes=(1,)):
     with path.open("rb") as stream:
         header = stream.read(24)
         endian = {
@@ -210,10 +214,8 @@ def frames(path):
             b"\xa1\xb2\x3c\x4d": ">",
         }.get(header[:4])
         ensure(endian and len(header) == 24, f"{path}: invalid pcap header")
-        ensure(
-            struct.unpack_from(endian + "I", header, 20)[0] & 0xFFFF == 1,
-            f"{path}: capture is not Ethernet",
-        )
+        medium = struct.unpack_from(endian + "I", header, 20)[0] & 0xFFFF
+        ensure(medium in linktypes, f"{path}: unsupported capture link type {medium}")
         major, minor = struct.unpack_from(endian + "HH", header, 4)
         snaplen = struct.unpack_from(endian + "I", header, 16)[0]
         ensure((major, minor) == (2, 4) and snaplen > 0, f"{path}: invalid pcap version or snaplen")
@@ -221,12 +223,12 @@ def frames(path):
             ensure(len(record) == 16, f"{path}: truncated pcap record")
             captured, wire = struct.unpack_from(endian + "II", record, 8)
             ensure(
-                14 <= captured <= min(snaplen, 65536) and captured == wire,
+                (14 if medium == 1 else 1) <= captured <= min(snaplen, 65536) and captured == wire,
                 f"{path}: invalid or truncated frame",
             )
             data = stream.read(captured)
             ensure(len(data) == captured, f"{path}: incomplete pcap frame")
-            yield data
+            yield medium, data
 
 
 def matching(path, marker, code=None):

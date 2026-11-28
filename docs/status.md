@@ -90,3 +90,30 @@ in the cloud environment. Stage 02 runtime status remains unchanged.
 PPP sessions and MTU/MRU negotiation are NOT RUN. Stage 04 requires a
 verified Stage 02 build and runtime, Stage 03 smoke and full L2 evidence,
 and the home-only Accel-PPP binding contract.
+
+## Stage 04
+
+The code provides secret-free profile rendering, a private opt-in
+authentication fixture, PPP supervision and cleanup, and normalized
+wire acceptance tooling. Accel-PPP compiled offline from the pinned
+source. Static hardening adds stricter discovery and PPP verification,
+peer-only packet and counter probes, session expectation tracking and
+scoped cleanup failure handling. The earlier Stage 04 run passed 157 unit
+tests. This environment's preflight reports unresolved Ubuntu Snapshot and
+package pins, rootless Docker, missing Containerlab, missing /dev/ppp,
+missing kernel features, and insufficient namespace capabilities.
+
+| Acceptance | Status |
+| --- | --- |
+| P01 Discovery | BLOCKED |
+| P02 CHAP and IPCP | BLOCKED |
+| P03 Negative authentication | BLOCKED |
+| P04 Disconnect and reconnect | BLOCKED |
+| P05 Capacity, NAT, MTU and MSS | BLOCKED |
+
+Stage 02 and Stage 03 live statuses are unchanged. Image vulnerability
+scanning and later-stage protocols remain NOT RUN. Stage 05 requires a
+runtime-verified PPPoE baseline and NAS-Port or equivalent circuit
+authorization before replacing the local fixture with RADIUS. The pinned
+local CHAP backend has no circuit-binding check. The wrong-circuit live
+probe is blocked by the same runtime prerequisites.

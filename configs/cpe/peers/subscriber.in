@@ -1,0 +1,31 @@
+plugin /usr/local/lib/isp-pppoe/pppoe.so
+nic-$wan
+rp_pppoe_service "$service"
+rp_pppoe_ac "$ac"
+pppoe-host-uniq $hostuniq
+pppoe-padi-attempts 3
+pppoe-padi-timeout 2
+user "$subscriber"
+remotename "$ac"
+noauth
+$auth_options
+refuse-eap
+refuse-mschap
+refuse-mschap-v2
+noipdefault
+noipv6
+noccp
+nopcomp
+noaccomp
+mtu 1492
+mru 1492
+defaultroute
+noreplacedefaultroute
+nodetach
+$retry_options
+lcp-echo-interval 3
+lcp-echo-failure 3
+ifname ppp-lab
+ipparam $generation
+ip-up-script /usr/local/lib/isp-pppoe/ip-up
+ip-down-script /usr/local/lib/isp-pppoe/ip-down

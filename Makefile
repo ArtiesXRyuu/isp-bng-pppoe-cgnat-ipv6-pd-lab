@@ -22,7 +22,11 @@ help:
 	  'make access-config PROFILE=smoke|full  Render access and BNG VLAN maps' \
 	  'make check-access  Validate both deterministic access plans' \
 	  'make access-validate PROFILE=smoke|full  Verify live access state' \
-	  'make integration-l2 PROFILE=smoke|full APPLY=1  Run live L01–L05 checks'
+	  'make integration-l2 PROFILE=smoke|full APPLY=1  Run live L01–L05 checks' \
+	  'make pppoe-config PROFILE=smoke|full  Render secret-free templates' \
+	  'make check-pppoe  Validate both deterministic PPPoE profiles' \
+	  'make pppoe-status PROFILE=smoke|full  Inspect the owned fixture' \
+	  'make integration-pppoe APPLY=1 LOCAL_AUTH=1  Run approved PPP runtime tests'
 
 lint:
 	$(PYTHON) -m ruff check .
@@ -100,3 +104,23 @@ access-validate:
 integration-l2:
 	@[ "$(APPLY)" = 1 ] || { echo 'Layer 2 integration requires APPLY=1 on an authorized isolated host' >&2; exit 2; }
 	ISP_LAB_L2_PROFILE="$(PROFILE)" $(PYTHON) -m pytest tests/integration/test_vlan.py
+
+.PHONY: pppoe-config check-pppoe pppoe-status integration-pppoe
+LOCAL_AUTH ?= 0
+FULL_FIXTURE ?= 0
+CAPACITY_FIXTURE ?= 0
+POOL_TEST ?= 0
+PAP_TEST ?= 0
+
+pppoe-config:
+	$(PYTHON) -m automation.render_pppoe --profile "$(PROFILE)" --inventory "$(INVENTORY)"
+
+check-pppoe:
+	$(PYTHON) -m automation.render_pppoe --check --inventory "$(INVENTORY)"
+
+pppoe-status:
+	$(PYTHON) -m automation.lifecycle pppoe-status --profile "$(PROFILE)"
+
+integration-pppoe:
+	@[ "$(APPLY)" = 1 ] && [ "$(LOCAL_AUTH)" = 1 ] || { echo 'Requires APPLY=1 LOCAL_AUTH=1 on an authorized isolated VM' >&2; exit 2; }
+	ISP_PPP_PROFILE="$(PROFILE)" ISP_PPP_FULL="$(FULL_FIXTURE)" ISP_PPP_CAPACITY="$(CAPACITY_FIXTURE)" 	  ISP_PPP_POOL_TEST="$(POOL_TEST)" ISP_PPP_PAP_TEST="$(PAP_TEST)" $(PYTHON) -m pytest tests/integration/test_pppoe.py

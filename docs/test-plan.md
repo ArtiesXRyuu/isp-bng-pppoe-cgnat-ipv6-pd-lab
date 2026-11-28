@@ -69,3 +69,28 @@ Reverse cases distinguish learned unicast from unknown-unicast flooding
 using the ASW and AGG FDB state. A capture with a startup timeout, early
 exit, packet limit, reported kernel drops, or invalid pcap cannot count as
 evidence. Results record the profile, acceptance ID, and per-circuit path.
+
+## Stage 04 acceptance
+
+| ID | Required live evidence |
+| --- | --- |
+| P01 | Actual PADI/PADO/PADR/PADS across both directions of the subscriber path, exact circuit tags and session context, and standby PADI without a reply |
+| P02 | Matching LCP and IPCP requests and ACKs in both directions, CHAP identifiers and directions, and wire allocation matching the CLI and both interfaces |
+| P03 | CHAP denial for wrong password, unknown user and normal-policy suspension, invalid Service-Name discovery, and a separate wrong-circuit admission observation with valid credentials and no duplicate session |
+| P04 | Duplicate identity denial, graceful shutdown, LCP echo timeout, CPE and BNG daemon failure, reconnect and scoped TCP/UDP/ICMP NAT cleanup |
+| P05 | Unique concurrent allocations, IPv4 DF boundary, both MSS directions, unchanged smaller MSS, peer-only NAT and cross-subscriber isolation |
+
+The acceptance suite checks HOST and CPE isolation while active, after
+authentication failure, after graceful disconnect, after CPE SIGKILL,
+after BNG daemon loss, after reconnect, and with suspension. It uses
+captured HOST LAN ingress, absent unauthorized egress, scoped counters,
+and verified routes. The other LAN receives a temporary unique test
+address because subscriber LAN prefixes overlap. IPv4 and IPv6 management
+canaries require counter increments, and IPv6 route restrictions remain
+part of the lifecycle check.
+
+Smoke, normal full policy with five eligible accounts, and the exceptional
+six-session capacity run label their results separately. Opt-in smoke
+variants `POOL_TEST=1` and `PAP_TEST=1` exercise the one-address pool and the
+PAP fixture. Default unit checks exercise packet and failure fixtures
+without deploying the lab.

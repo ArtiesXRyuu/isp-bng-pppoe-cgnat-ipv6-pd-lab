@@ -182,6 +182,10 @@ def remove_instance(path, plan, instance, clab_started):
             "foreign attachment on management network; refusing destroy",
         )
     if clab_started:
+        if (path / "pppoe.json").exists():
+            from automation.pppoe import stop_owned
+
+            stop_owned(rows, execute)
         running = [row["Id"] for row in rows.values() if row["State"]["Running"]]
         if running:
             docker("stop", "--timeout", "8", *running, timeout=30)
@@ -349,7 +353,7 @@ def drop_packets(row, counter):
     return next(item["counter"]["packets"] for item in data["nftables"] if "counter" in item)
 
 
-def check_isolation(plan, rows):
+def check_isolation(plan, rows, fixture=None):
     internet = {
         ip_interface(value).version: str(ip_interface(value).ip)
         for link in plan["links"]
@@ -357,6 +361,11 @@ def check_isolation(plan, rows):
         if end["node"] == "INTERNET-01"
         for value in end["addresses"]
     }
+    gateways = {}
+    if fixture:
+        from automation.pppoe import host_defaults
+
+        gateways = host_defaults(fixture.book, plan)
     for name, row in rows.items():
         rules = json.loads(execute(row, "nft", "-j", "list", "table", "inet", FIREWALL).stdout)
         require(
@@ -370,14 +379,21 @@ def check_isolation(plan, rows):
         forwarding = execute(
             row, "sysctl", "-n", "net.ipv4.ip_forward", "net.ipv6.conf.all.forwarding"
         ).stdout.split()
-        require(forwarding == ["0", "0"], f"{name}: unexpected kernel forwarding")
+        enabled = fixture is not None
+        cpe = enabled and plan["nodes"][name]["role"] == "cpe"
+        require(forwarding == ["1" if cpe else "0", "0"], f"{name}: unexpected kernel forwarding")
         for family in (4, 6):
             default = json.loads(
                 execute(
                     row, "ip", f"-{family}", "-j", "route", "show", "table", "all", "default"
                 ).stdout
             )
-            require(not default, f"{name}: unexpected IPv{family} default route")
+            if fixture:
+                from automation.pppoe import guard_defaults
+
+                guard_defaults(name, plan["nodes"][name]["role"], family, default, True, gateways)
+            else:
+                require(not default, f"{name}: unexpected IPv{family} default route")
     for name, node in plan["nodes"].items():
         if node["role"] not in {"host", "cpe"}:
             continue
@@ -387,7 +403,9 @@ def check_isolation(plan, rows):
             (4, "192.0.2.123", gateway(plan)),
             (6, "2001:db8:ffff:fffe::123", "fe80::123"),
         ):
-            for address in (internet[family], external):
+            # Stage 04 intentionally installs IPv4 defaults. Its peer-only nftables
+            # policy, rather than route absence, denies forwarded external traffic.
+            for address in () if fixture and family == 4 else (internet[family], external):
                 result = execute(row, "ip", f"-{family}", "route", "get", address, check=False)
                 require(
                     result.returncode == 2 and "unreachable" in result.stderr.lower(),
@@ -485,14 +503,36 @@ def healthcheck(path, plan, info):
                 ping(first, MANAGEMENT_DEVICE, peer["management_ip"]).returncode == 0,
                 f"management ping to {peer['id']} failed",
             )
-    check_isolation(plan, rows)
+    print(f"{plan['profile']} topology PASS: {len(rows)} nodes, {len(plan['links'])} links")
     if (path / "access-stage03").exists():
         validate_access_state(path, plan, info)
+        print("Layer 2 access readiness PASS")
     else:
         print("Stage 03 access state NOT RUN for this existing Stage 02 instance")
-    for name, node in plan["nodes"].items():
-        print(f"{name}: {service_status(node['role'])}; service readiness NOT RUN")
-    print(f"{plan['profile']} topology PASS: {len(rows)} nodes, {len(plan['links'])} links")
+    fixture = None
+    if (path / "pppoe.json").exists():
+        from automation.pppoe import Fixture
+
+        fixture = Fixture(path, plan["profile"], rows, execute, docker)
+    check_isolation(plan, rows, fixture)
+    if fixture:
+        status = fixture.status()
+        print(
+            "PPP listeners, CPE processes, negotiation and expected sessions:", json.dumps(status)
+        )
+        fixture.verify_policy()
+        print("PPP security policy readiness PASS")
+        require(
+            all(value == "ready" for value in status["bngs"].values()) and not status["errors"],
+            "PPP listener or session inventory readiness failed",
+        )
+        require(
+            all(client["ready"] for client in status["clients"].values()),
+            "expected PPP subscriber-session readiness failed",
+        )
+    else:
+        for name, node in plan["nodes"].items():
+            print(f"{name}: {service_status(node['role'])}; service readiness NOT RUN")
 
 
 def deploy(path, plan, inventory):
@@ -564,6 +604,13 @@ def main():
             "access-validate",
             "capture-l2",
             "test-l2",
+            "configure-pppoe",
+            "pppoe-status",
+            "pppoe-connect",
+            "pppoe-disconnect",
+            "pppoe-reconnect",
+            "pppoe-capture",
+            "pppoe-test",
             "destroy",
             "release-gate",
         ),
@@ -578,18 +625,46 @@ def main():
     parser.add_argument("--seconds", type=int, default=12, help="capture activity limit")
     parser.add_argument("--ready-timeout", type=int, default=8, help="capture startup limit")
     parser.add_argument("--count", type=int, default=128, help="maximum captured packets")
+    parser.add_argument("--local-auth", action="store_true")
+    parser.add_argument("--full-fixture", action="store_true")
+    parser.add_argument("--capacity-fixture", action="store_true")
+    parser.add_argument("--pap-test", action="store_true")
+    parser.add_argument("--pool-test", action="store_true")
+    parser.add_argument("--connect-all", action="store_true")
+    parser.add_argument("--retain-raw", action="store_true")
+    parser.add_argument("--subscriber")
     args = parser.parse_args()
-    if (
-        args.action in {"deploy", "destroy", "configure-access", "capture-l2", "test-l2"}
-        and not args.apply
-    ):
+    mutations = {
+        "deploy",
+        "destroy",
+        "configure-access",
+        "capture-l2",
+        "test-l2",
+        "configure-pppoe",
+        "pppoe-connect",
+        "pppoe-disconnect",
+        "pppoe-reconnect",
+        "pppoe-capture",
+        "pppoe-test",
+    }
+    if args.action in mutations and not args.apply:
         parser.error(f"{args.action} requires explicit --apply")
-    if (
+    if any(
         (
-            args.apply
-            and args.action
-            not in {"deploy", "destroy", "bootstrap", "configure-access", "capture-l2", "test-l2"}
+            args.local_auth,
+            args.full_fixture,
+            args.capacity_fixture,
+            args.pap_test,
+            args.pool_test,
+            args.connect_all,
         )
+    ):
+        if args.action != "configure-pppoe":
+            parser.error("fixture authorization flags require configure-pppoe")
+    if args.retain_raw and args.action != "pppoe-capture":
+        parser.error("--retain-raw requires pppoe-capture")
+    if (
+        (args.apply and args.action not in mutations | {"bootstrap"})
         or (args.scan and args.action != "build")
         or (args.probe and args.action != "preflight")
         or (args.instance is not None and args.action != "destroy")
@@ -619,7 +694,32 @@ def main():
                     explicit_destroy(path, plan, args.instance)
                 else:
                     saved_plan, info = load_state(path, args.profile)
-                    if args.action == "configure-access":
+                    if args.action.startswith("pppoe-") or args.action == "configure-pppoe":
+                        from automation.pppoe import Fixture, authorize
+
+                        if args.action == "configure-pppoe":
+                            authorize(args.profile, args)
+                            require(
+                                not (path / "pppoe.json").exists(), "PPP fixture already exists"
+                            )
+                        _, rows = validate_access_state(path, saved_plan, info)
+                        fixture = Fixture(path, args.profile, rows, execute, docker)
+                        if args.action == "configure-pppoe":
+                            require(
+                                verify_images(saved_plan) == info["image_ids"],
+                                "rebuild and deploy the verified PPP-capable images first",
+                            )
+                            try:
+                                fixture.setup(args)
+                            except (Exception, KeyboardInterrupt):
+                                if fixture.meta.exists():
+                                    remove_instance(path, saved_plan, info["instance"], True)
+                                raise
+                        else:
+                            from automation.pppoe_evidence import service_action
+
+                            service_action(fixture, args, info["instance"])
+                    elif args.action == "configure-access":
                         apply_access(path, saved_plan, info)
                     elif args.action in {"access-validate", "capture-l2", "test-l2"}:
                         access, rows = validate_access_state(path, saved_plan, info)

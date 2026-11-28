@@ -52,3 +52,9 @@ Preflight reports kernel evidence and required host binaries without
 modifying the system. `PROBE=1` exercises stacked VLANs, bridge filtering,
 software ingress actions, and the 1500/1504/1508 MTU settings inside a
 disposable namespace. Runtime health checks measure the per-link MTUs.
+
+Stage 04 additionally checks PPP device access in the owned BNG/CPE
+containers, effective NET_ADMIN and NET_RAW, Accel-PPP modules and CLI,
+pppd and its verified plugin path, conntrack, and nftables NAT/MSS syntax.
+The opt-in namespace probe exercises isolated nftables support. Signed
+Ubuntu Snapshot pins remain a prerequisite.

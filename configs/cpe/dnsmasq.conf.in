@@ -1,0 +1,8 @@
+# Optional isolated DNS-only fixture. HOST addresses remain static.
+interface=$lan_interface
+listen-address=$lan_address
+bind-interfaces
+no-resolv
+no-poll
+no-hosts
+local=/lab.invalid/
