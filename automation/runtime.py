@@ -8,8 +8,11 @@ import re
 import shutil
 import subprocess
 import sys
+from contextlib import contextmanager
+from contextvars import ContextVar
 from ipaddress import ip_network
 from pathlib import Path
+from time import monotonic
 
 from automation.stage02 import ROOT, load_lock
 
@@ -35,15 +38,42 @@ FEATURES = {
     "nf_nat": ("NF_NAT", "nf_nat", "cgnat"),
     "nf_conntrack events": ("NF_CONNTRACK_EVENTS", None, "cgnat"),
     "nf_conntrack netlink": ("NF_CT_NETLINK", "nf_conntrack_netlink", "cgnat"),
+    "tc TBF": ("NET_SCH_TBF", "sch_tbf", "bgp"),
+    "tc ingress": ("NET_SCH_INGRESS", "sch_ingress", "bgp"),
+    "tc u32": ("NET_CLS_U32", "cls_u32", "bgp"),
+    "tc police": ("NET_ACT_POLICE", "act_police", "bgp"),
     "Traffic Control": ("NET_SCHED", None, "later"),
 }
+
+
+RECONCILE_DEADLINE = ContextVar("reconcile_deadline", default=None)
+
+
+@contextmanager
+def execution_budget(seconds):
+    previous = RECONCILE_DEADLINE.get()
+    deadline = monotonic() + seconds
+    marker = RECONCILE_DEADLINE.set(min(previous, deadline) if previous else deadline)
+    try:
+        yield
+    finally:
+        RECONCILE_DEADLINE.reset(marker)
 
 
 class LabError(RuntimeError):
     """A required dependency or lab operation failed."""
 
 
+def bounded_timeout(command, timeout):
+    if (deadline := RECONCILE_DEADLINE.get()) is not None:
+        timeout = min(timeout, deadline - monotonic())
+        if timeout <= 0:
+            raise subprocess.TimeoutExpired(command, 0)
+    return timeout
+
+
 def run(*args, timeout=25, check=True, capture=True, input_text=None, env=None, cwd=None):
+    timeout = bounded_timeout(args[0], timeout)
     result = subprocess.run(
         args,
         text=True,
@@ -368,7 +398,7 @@ def preflight(plan, probe=False):
         "BNG/CPE device mapping requires a readable/writable character device",
     )
     for name, (evidence, tier) in kernel_evidence().items():
-        if tier == "basic" or tier == "cgnat" and plan.get("cgnat"):
+        if tier == "basic" or tier in {"cgnat", "bgp"} and plan.get(tier):
             check(
                 f"kernel {name}",
                 evidence in {"built in", "loaded", "available as module; active state unverified"}

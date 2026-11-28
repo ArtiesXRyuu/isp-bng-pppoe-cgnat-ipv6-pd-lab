@@ -252,6 +252,12 @@ def tc_rates(qdiscs, classes, filters):
 
 
 def shaper(fixture, target):
+    if (fixture.path / "bgp.json").is_file():
+        from automation.qos import inspect
+
+        instance = json.loads((fixture.path / "instance.json").read_text())["instance"]
+        evidence = inspect(fixture, target["subscriber"], instance, target)
+        return f"{evidence['download_kbps']}/{evidence['upload_kbps']}"
     columns = (*COLUMNS, "radius-class", "rate-limit")
     rows = parse_sessions(
         fixture.cmd(target["node"], "show", "sessions", ",".join(columns)), columns

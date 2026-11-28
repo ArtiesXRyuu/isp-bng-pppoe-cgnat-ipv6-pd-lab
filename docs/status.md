@@ -262,3 +262,116 @@ render checks, IPv4 mapping digest comparison, source archive checks, patched
 odhcp6c build, reference radvd/dnsmasq checks, and static linters passed.
 The eight opt-in packet tests were collected and skipped. Preflight returned
 2 and the nftables kernel check returned 1 because netlink access is denied.
+
+## Stage 08 routing and QoS progress
+
+Started from merge commit `da64781` of PR #9 on `feature/routing-qos`.
+The smoke and full BGP configurations render the inventory-derived peer
+addresses and expected 1/1 and 2/1 EDGE prefix counts. The pinned Accel-PPP
+ingress policer uses a single `ETH_P_ALL` selector. Debian reference packages
+were extracted from signed metadata for FRR 10.3 and iperf3 3.18. The target
+Ubuntu Snapshot dependency gate remains unresolved.
+
+The existing lifecycle now has a Stage 08 transit mode, timed forwarding
+fences, RIB/FIB verification, and QoS inspection. A loopback reference check
+parsed real IPv4/IPv6 TCP/UDP iperf3 results in both directions. Next, exercise
+parser and failure regressions, complete the opt-in suites and document the
+remaining runtime gates.
+
+The Stage 08 local checks passed 406 unit tests, including 45 new cases,
+and 10 userspace PostgreSQL, FreeRADIUS, and Accel-PPP integration tests.
+Debian FRR 10.3 parsed the four smoke and full router configurations.
+Reference iperf3 3.18 passed eight loopback combinations. Smoke and full
+BGP rendering and IPv4 mapping digest comparisons passed. The existing
+inventory, addressing, SUB-006 suspension, and migrations 001–005 were
+preserved. The opt-in integration and performance selection collected
+seven cases and skipped them.
+
+The Stage 08 host preflight exited 2. The signed resolver could not obtain
+the pinned snapshot's InRelease files because the proxy returned HTTP 403.
+The BGP nftables check reached the netlink permission failure. Live R01–R05
+remain blocked on the signed image and kernel gates. The next acceptance
+action is to run the isolated runtime suites once those gates are available.
+
+### Stage 08 resume audit
+
+The interruption point was the draft PR API denial after push of
+`6508c57`. At resume the feature branch and its remote agreed, the
+index and working tree were clean, and no pull ref matched the commit.
+Completed code and the earlier results were preserved.
+
+| Original section | Local implementation | Remaining evidence |
+| --- | --- | --- |
+| 1–2 Scope and Git | COMPLETED. On the requested branch based on the PR #9 merge | Draft PR API access is BLOCKED |
+| 3 FRR and iperf3 dependencies | COMPLETED for image integration and signed Debian references | Target Ubuntu pins and image gates are BLOCKED |
+| 4–5 Peers and policy | COMPLETED for configuration, exact prefixes, and direct AS-path policy | Live peers and route leaks are BLOCKED |
+| 6 Static transition | COMPLETED for the owned route matrix and timed fence | Kernel transition is BLOCKED |
+| 7 RIB/FIB readiness | COMPLETED for independent parsers and status | Live Zebra and kernel comparison is BLOCKED |
+| 8 Withdrawal | COMPLETED for the opt-in link and origin fixtures | Kernel withdrawal and measured recovery are BLOCKED |
+| 9–10 QoS | COMPLETED for service plans, pinned classifier semantics, and tc evidence | Live qdiscs and shared enforcement are BLOCKED |
+| 11–12 Throughput and capacity | COMPLETED for the matrix and independent capacity fixture. Resume enforces identity across all repetitions | Subscriber goodput and sufficient capacity are BLOCKED |
+| 13 Dynamic authorization | COMPLETED for the opt-in CoA case. Resume retains measurements on a replacement session if needed and verifies authentic CoA for both changes | Live acknowledgement, tc and rate evidence are BLOCKED |
+| 14 Deployment | COMPLETED for preflight, ownership, execution, and reservations | Rootful deploy is BLOCKED |
+| 15 Acceptance | COMPLETED for the opt-in cases | R01–R05 are BLOCKED |
+| 16–17 Tests and CI | COMPLETED for regression suites and optional userspace reference tests | Runtime and performance are excluded from default CI |
+| 18 MPLS | COMPLETED as the future design in ADR 0009 | Future design only |
+| 19 Documentation | COMPLETED | Revisit package-specific details when pins resolve |
+| 20 Closure | NEEDS VERIFICATION after resume changes | Rerun static and userspace checks and verify the pushed commit |
+
+The resume changed the throughput classifier and capacity provenance,
+the R05 recovery and restoration fixture, and the recovery timer bounds.
+The reference FRR dry-run and controlled localhost iperf tests are now
+repeatable through `tests/integration/test_stage08_reference.py`.
+
+Resume verification exited 0 for lint, all 408 unit tests, configuration
+and routing checks, smoke/full renders, both canonical IPv4 mapping
+digests, pinned-source inspection and static linters. PostgreSQL,
+FreeRADIUS and Accel-PPP contributed 10 passing userspace tests. Four
+FRR 10.3 dry-runs and eight iperf3 3.18 loopback combinations passed.
+Both Stage 08 preflights exited 2. The seven live acceptance cases
+were collected and skipped. The remaining work is target package
+resolution, image evidence, and isolated live R01–R05.
+
+## Stage 08 final hardening
+
+PR #10 originally pointed to `83ce611` on `feature/routing-qos`.
+The final pass adds inventory FIB allow-lists, policy-rule and effective
+forwarded lookups, FRR process and policy checks, paired transit closure,
+and bounded reconciliation. Stage 08 subscriber admission now verifies
+the shared tc policy before renewing either family.
+
+Performance evidence now keeps bounded receiver intervals, shared time,
+source and counter correlation, resource snapshots and private atomic
+evidence files. The direct capacity fixture is diagnostic. No reliable
+same-generation subscriber-path headroom has been established.
+Migration 006 adds audited CAS recovery of temporary benchmark plans
+without modifying migrations 001–005. R05 checks repeated results for
+both in-session changes and archives reconnect-fallback evidence
+separately.
+
+Final verification passed all 439 unit cases, including the previous 408
+and 31 new cases. Six PostgreSQL, four FreeRADIUS and one Accel-PPP
+userspace test passed. Debian FRR 10.3 accepted all four smoke and full
+router configurations, and iperf3 3.18 passed eight IPv4/IPv6 TCP/UDP
+loopback combinations. The inventory retains 24 nodes, 23 links, six
+subscriber circuits and the SUB-006 suspension. Both canonical IPv4
+mapping digests and migration 001–005 contents were preserved.
+
+The 12 opt-in cases were collected and skipped. Both direct preflights
+exited 1, and the nftables dry-run exited 1 because the kernel denied
+netlink. The Ubuntu Snapshot resolver exited 1 after HTTP 403 for all
+three signed suites. Image builds, Trivy and SBOM generation were not run.
+
+| Live acceptance | Status | Evidence still needed |
+| --- | --- | --- |
+| R01 Peer policy, effective FIB and packet paths | BLOCKED | Live IPv4 and IPv6 RIB, FIB and owned-HOST forwarding |
+| R02 Negative route origin, attributes and shadows | BLOCKED | Live policies, alternate routing and measured transit closure |
+| R03 Withdrawal and recovery | BLOCKED | Live timed grants, stale FIB, rollback and monotonic recovery |
+| R04 QoS and throughput | BLOCKED | Live `tc`, controlled subscriber-path capacity and correlated goodput |
+| R05 CoA and restoration | BLOCKED | Authenticated in-session changes, correlated throughput and verified restoration |
+
+Stage 09 requires verified Ubuntu pins, pinned image builds and release
+security evidence, an isolated rootful runtime with PPP, namespaces,
+netfilter, tc and systemd, and live R01–R05 acceptance. The current evidence
+does not establish full-profile timer performance or subscriber-path
+capacity. The MPLS ADR remains a future design.

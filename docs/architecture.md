@@ -117,3 +117,7 @@ from the management network.
 
 The [dual-stack architecture](architecture/dual-stack.md) describes
 the unchanged IPv4 NAT444 path and separate native IPv6 forwarding.
+
+The optional Stage 08 control plane adds eBGP over the existing
+EDGE–UPSTREAM transit and verifies shared subscriber QoS at the BNG.
+[Stage 08 architecture](architecture/routing-qos.md)

@@ -40,6 +40,7 @@ from automation.topology import (
     PROFILES,
     dump_yaml,
     make_plan,
+    node_capabilities,
     service_status,
     topology,
     validate_topology,
@@ -172,6 +173,7 @@ def save_state(path, plan, inventory, image_ids, instance):
                 "instance": instance,
                 "image_ids": image_ids,
                 **({"cgnat": True} if plan.get("cgnat") else {}),
+                **({"bgp": True} if plan.get("bgp") else {}),
             }
         ),
         encoding="utf-8",
@@ -189,11 +191,17 @@ def load_state(path, profile):
     plan = make_plan(profile, inventory)
     if info.get("cgnat") is True:
         plan["cgnat"] = True
+    if info.get("bgp") is True:
+        require(info.get("cgnat") is True, "BGP needs the owned dual-stack plan")
+        plan["bgp"] = True
     validate_topology(yaml.safe_load((path / "lab.clab.yml").read_text()), plan, instance)
     return plan, info
 
 
 def remove_instance(path, plan, instance, clab_started):
+    from automation.throughput import mutation_available
+
+    mutation_available(path)
     rows = owned_containers(plan, instance)
     net = owned_network(plan, instance)
     if net:
@@ -203,6 +211,10 @@ def remove_instance(path, plan, instance, clab_started):
             "foreign attachment on management network; refusing destroy",
         )
     if clab_started:
+        if (path / "bgp.json").exists():
+            from automation.cgnat_reconcile import stop
+
+            stop(instance, "bgp")
         if (path / "ipv6.json").exists():
             from automation.cgnat_reconcile import stop
 
@@ -373,7 +385,7 @@ def verify_container(row, node, image_ids, plan):
         and mounts_valid
         and not host.get("PortBindings")
         and not host.get("PidMode")
-        and set(host.get("CapAdd") or []) == {"NET_ADMIN"}
+        and set(host.get("CapAdd") or []) == set(node_capabilities(plan, node["id"]))
         and set(networks) == {plan["network"]}
         and device_paths == (["/dev/ppp"] if node["role"] in PPP_ROLES else []),
         f"{name}: privileges, management attachment or mounts differ from Stage 02 policy",
@@ -626,6 +638,17 @@ def healthcheck(path, plan, info):
         require(native["ready"], "Native IPv6 is degraded")
         require(cgn_ready, "CGNAT is degraded")
     check_isolation(plan, rows, fixture, cgnat, ipv6)
+    if (path / "bgp.json").is_file():
+        from automation.bgp import BGP
+        from automation.qos import status as qos_status
+
+        route_state = BGP(path, plan["profile"], info["instance"], rows, execute, docker).status()
+        print("BGP routing readiness", json.dumps(route_state))
+        require(route_state["ready"], "BGP transit is degraded")
+        if fixture:
+            qos = qos_status(fixture, info["instance"])
+            print("QoS readiness", json.dumps(qos))
+            require(qos["ready"], "subscriber QoS is pending verification")
     if fixture:
         status = fixture.status()
         print(
@@ -676,6 +699,43 @@ def ipv6_context(path, plan, info, rows, aaa):
     for name, row in rows.items():
         verify_container(row, plan["nodes"][name], info["image_ids"], plan)
     return IPv6PD(path, plan, info, rows, execute, docker, aaa)
+
+
+def handle_stage08(path, plan, info, args):
+    from automation.aaa import AAA
+    from automation.bgp import BGP
+    from automation.cgnat_reconcile import start
+    from automation.pppoe import Fixture
+    from automation.qos import status
+
+    _, rows = validate_access_state(path, plan, info)
+    for name, row in rows.items():
+        verify_container(row, plan["nodes"][name], info["image_ids"], plan)
+    aaa = AAA(path, args.profile, info["instance"], rows, execute, docker)
+    if args.action == "qos-status":
+        fixture = Fixture(path, args.profile, rows, execute, docker, aaa=aaa)
+        fixture.state()
+        result = status(fixture, info["instance"])
+    else:
+        bgp = BGP(path, args.profile, info["instance"], rows, execute, docker)
+        if args.action == "configure-bgp":
+            require(plan.get("bgp"), "FRR requires a deployment explicitly created with BGP=1")
+            require(verify_images(plan) == info["image_ids"], "BGP image provenance mismatch")
+            cgn = cgnat_context(path, plan, info, rows, aaa).configured()
+            ipv6 = ipv6_context(path, plan, info, rows, aaa)
+            bgp.configure(cgn, ipv6)
+            try:
+                start(args.profile, info["instance"], "bgp")
+            except (Exception, KeyboardInterrupt):
+                bgp.fence()
+                raise
+            return
+        if not bgp.meta.is_file():
+            result = {"ready": False, "mode": "static"}
+        else:
+            result = bgp.status()
+    print(json.dumps(result, indent=2))
+    require(result["ready"], f"{args.action} is degraded")
 
 
 def handle_ipv6(path, plan, info, args):
@@ -869,6 +929,10 @@ def main():
             "pppoe-capture",
             "pppoe-test",
             "configure-cgnat",
+            "configure-bgp",
+            "bgp-cycle",
+            "bgp-status",
+            "qos-status",
             "configure-ipv6",
             "ipv6-cycle",
             "ipv6-status",
@@ -890,6 +954,7 @@ def main():
     parser.add_argument("--instance", help="require this recorded deployment ID")
     parser.add_argument("--cgnat", action="store_true", help="enable Stage 06 on deployment")
     parser.add_argument("--ipv6", action="store_true", help="check Stage 07 preflight")
+    parser.add_argument("--bgp", action="store_true", help="check Stage 08 preflight")
     parser.add_argument("--prefix", help="delegated /56 for pd-lookup")
     parser.add_argument(
         "--uncertainty",
@@ -942,6 +1007,8 @@ def main():
         "pppoe-test",
         "configure-cgnat",
         "configure-ipv6",
+        "configure-bgp",
+        "bgp-cycle",
         "ipv6-cycle",
         "cgnat-sync",
         "cgnat-cycle",
@@ -1005,9 +1072,11 @@ def main():
         or (args.probe and args.action != "preflight")
         or (
             args.instance is not None
-            and args.action not in {"destroy", "nat-trace", "cgnat-cycle", "ipv6-cycle"}
+            and args.action
+            not in {"destroy", "nat-trace", "cgnat-cycle", "ipv6-cycle", "bgp-cycle"}
         )
         or (args.ipv6 and args.action != "preflight")
+        or (args.bgp and args.action not in {"preflight", "deploy"})
         or (args.cgnat and args.action not in {"deploy", "preflight"})
         or ((args.node or args.interface) and args.action != "capture-l2")
     ):
@@ -1023,14 +1092,22 @@ def main():
         else:
             inventory = load_inventory(DEFAULT_INVENTORY)
             plan = make_plan(args.profile, inventory)
-            if args.cgnat or args.ipv6:
+            if args.cgnat or args.ipv6 or args.bgp:
                 plan["cgnat"] = True
-            if args.ipv6:
+            if args.ipv6 or args.bgp:
                 from automation.render_ipv6 import render
 
                 render(args.profile, inventory)
                 plan["ipv6"] = True
                 print("Stage 07 IPv6 plan checked. Owned-node protocol probes run during setup.")
+            if args.bgp:
+                from automation.render_bgp import plan as transit_plan
+                from automation.render_qos import plans as service_plans
+
+                transit_plan(args.profile, inventory)
+                service_plans(inventory)
+                plan["bgp"] = True
+                print("Stage 08 plan checked. FRR, tc and iperf3 require owned-node checks.")
             if args.action == "preflight":
                 if args.cgnat:
                     from automation.render_cgnat import render
@@ -1050,7 +1127,7 @@ def main():
             require_root(args.action)
             docker_endpoint()
             path = STATE_ROOT / args.profile
-            if args.action in {"cgnat-cycle", "ipv6-cycle"}:
+            if args.action in {"cgnat-cycle", "ipv6-cycle", "bgp-cycle"}:
                 from automation.cgnat_reconcile import cycle
 
                 require(
@@ -1066,7 +1143,9 @@ def main():
                     explicit_destroy(path, plan, args.instance)
                 else:
                     saved_plan, info = load_state(path, args.profile)
-                    if args.action in {"configure-ipv6", "ipv6-status", "pd-status", "pd-lookup"}:
+                    if args.action in {"configure-bgp", "bgp-status", "qos-status"}:
+                        handle_stage08(path, saved_plan, info, args)
+                    elif args.action in {"configure-ipv6", "ipv6-status", "pd-status", "pd-lookup"}:
                         handle_ipv6(path, saved_plan, info, args)
                     elif args.action in {
                         "configure-cgnat",
@@ -1130,6 +1209,16 @@ def main():
                             path, args.profile, rows, execute, docker, aaa=aaa, cgnat=cgnat
                         )
                         if args.action == "configure-pppoe":
+                            if (path / "bgp.json").is_file():
+                                from automation.bgp import BGP
+
+                                bgp = BGP(
+                                    path, args.profile, info["instance"], rows, execute, docker
+                                )
+                                require(
+                                    bgp.state()["phase"] == "configured" and bgp.status()["ready"],
+                                    "BGP must be ready before PPP admission",
+                                )
                             require(
                                 verify_images(saved_plan) == info["image_ids"],
                                 "rebuild and deploy the verified PPP-capable images first",

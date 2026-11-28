@@ -99,21 +99,23 @@ def serve_udp(sock, stop):
                 continue
 
 
-def serve_iperf(address, port, stop):
+def serve_iperf(address, port, stop, performance=False):
     command = (
         "iperf3",
         "-s",
         "-1",
+        "-J",
+        "-6" if ":" in address else "-4",
         "-B",
         address,
         "-p",
         str(port),
         "--server-bitrate-limit",
-        "10M",
+        "325M" if performance else "10M",
     )
     while not stop.is_set():
         try:
-            subprocess.run(command, timeout=30, check=False)
+            subprocess.run(command, timeout=39 if performance else 30, check=False)
         except subprocess.TimeoutExpired:
             pass
         if stop.wait(0.1):
@@ -126,6 +128,7 @@ def main():
     parser.add_argument("http", type=int)
     parser.add_argument("udp", type=int)
     parser.add_argument("iperf", type=int)
+    parser.add_argument("--performance", action="store_true")
     args = parser.parse_args()
     stop = threading.Event()
     family, http_server = (
@@ -138,7 +141,9 @@ def main():
         with http_server((args.address, args.http), EchoHandler) as http:
             worker = threading.Thread(target=serve_udp, args=(udp, stop), daemon=True)
             iperf = threading.Thread(
-                target=serve_iperf, args=(args.address, args.iperf, stop), daemon=True
+                target=serve_iperf,
+                args=(args.address, args.iperf, stop, args.performance),
+                daemon=True,
             )
             worker.start()
             iperf.start()

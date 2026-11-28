@@ -91,6 +91,14 @@ def make_plan(profile, inventory):
     }
 
 
+def node_capabilities(plan, node):
+    return (
+        ["NET_ADMIN", "SYS_ADMIN"]
+        if plan.get("bgp") and node in {"EDGE-01", "UPSTREAM-01"}
+        else ["NET_ADMIN"]
+    )
+
+
 def topology(plan, instance=None):
     nodes = {}
     for name, node in plan["nodes"].items():
@@ -117,6 +125,8 @@ def topology(plan, instance=None):
             from automation.render_cgnat import EVIDENCE_DIR
 
             nodes[name]["binds"] = [f"{evidence_storage(plan['profile'], instance)}:{EVIDENCE_DIR}"]
+        if plan.get("bgp") and node["id"] in {"EDGE-01", "UPSTREAM-01"}:
+            nodes[name]["cap-add"] = node_capabilities(plan, node["id"])
         if node["role"] in PPP_ROLES:
             nodes[name]["devices"] = ["/dev/ppp"]
     return {

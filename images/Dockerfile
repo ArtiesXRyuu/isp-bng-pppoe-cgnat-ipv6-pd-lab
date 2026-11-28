@@ -126,7 +126,8 @@ ARG ROUTER_PACKAGES
 RUN --mount=type=secret,id=apt_ca,required=true \
     printf '%s\n' "${ROUTER_PACKAGES:?}" \
     | APT_CA=/run/secrets/apt_ca xargs -r /usr/local/sbin/isp-apt-snapshot
-RUN test -x /usr/lib/frr/bgpd && getent passwd frr
+RUN test -x /usr/lib/frr/zebra && test -x /usr/lib/frr/bgpd \
+    && test -x /usr/bin/vtysh && getent passwd frr && getent group frrvty
 USER 65534:65534
 
 FROM base AS endpoint

@@ -1,0 +1,5 @@
+# The controlled transit has one directly connected eBGP router at each end.
+transit: edge-upstream
+routers:
+  EDGE-01: 65001
+  UPSTREAM-01: 65002

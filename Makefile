@@ -67,7 +67,7 @@ check-topology:
 	$(PYTHON) -m automation.topology --check --inventory "$(INVENTORY)"
 
 preflight:
-	PYTHON="$(PYTHON)" scripts/preflight.sh --profile "$(PROFILE)" $(if $(filter 1,$(PROBE)),--probe) $(if $(filter 1,$(CGNAT)),--cgnat) $(if $(filter 1,$(IPV6)),--ipv6)
+	PYTHON="$(PYTHON)" scripts/preflight.sh --profile "$(PROFILE)" $(if $(filter 1,$(PROBE)),--probe) $(if $(filter 1,$(CGNAT)),--cgnat) $(if $(filter 1,$(IPV6)),--ipv6) $(if $(filter 1,$(BGP)),--bgp)
 
 bootstrap:
 	scripts/bootstrap.sh $(if $(filter 1,$(APPLY)),--apply)
@@ -76,7 +76,7 @@ build:
 	PYTHON="$(PYTHON)" scripts/build.sh $(if $(filter 1,$(SCAN)),--scan)
 
 deploy:
-	PYTHON="$(PYTHON)" scripts/deploy.sh --profile "$(PROFILE)" $(if $(filter 1,$(APPLY)),--apply) $(if $(filter 1,$(CGNAT)),--cgnat)
+	PYTHON="$(PYTHON)" scripts/deploy.sh --profile "$(PROFILE)" $(if $(filter 1,$(APPLY)),--apply) $(if $(filter 1,$(CGNAT)),--cgnat) $(if $(filter 1,$(BGP)),--bgp)
 
 healthcheck:
 	PYTHON="$(PYTHON)" scripts/healthcheck.sh --profile "$(PROFILE)"
@@ -203,3 +203,36 @@ pd-lookup:
 integration-ipv6 integration-dual-stack:
 	@[ "$(APPLY)" = 1 ] || { echo 'Requires APPLY=1 on an authorized isolated lab' >&2; exit 2; }
 	ISP_IPV6_PROFILE="$(PROFILE)" ISP_IPV6_CAPACITY="$(CAPACITY_FIXTURE)" $(PYTHON) -m pytest tests/integration/$(if $(filter integration-ipv6,$@),test_ipv6_pd.py,test_dual_stack.py)
+
+.PHONY: bgp-config qos-config check-bgp check-routing-policy check-qos configure-bgp bgp-status qos-status integration-bgp performance-qos
+
+bgp-config:
+	$(PYTHON) -m automation.render_bgp --profile "$(PROFILE)" --inventory "$(INVENTORY)"
+
+qos-config:
+	$(PYTHON) -m automation.render_qos --inventory "$(INVENTORY)"
+
+check-bgp:
+	$(PYTHON) -m automation.render_bgp --check --inventory "$(INVENTORY)"
+	$(PYTHON) -m pytest -q tests/unit/test_bgp.py
+
+check-routing-policy:
+	$(PYTHON) -m pytest -q tests/unit/test_routing_policy.py
+
+check-qos:
+	$(PYTHON) -m automation.render_qos --check --inventory "$(INVENTORY)"
+	$(PYTHON) -m pytest -q tests/unit/test_qos.py tests/unit/test_throughput.py
+
+configure-bgp:
+	$(PYTHON) -m automation.lifecycle $@ --profile "$(PROFILE)" $(if $(filter 1,$(APPLY)),--apply)
+
+bgp-status qos-status:
+	$(PYTHON) -m automation.lifecycle $@ --profile "$(PROFILE)"
+
+integration-bgp:
+	@[ "$(APPLY)" = 1 ] || { echo 'Requires APPLY=1 on an authorized isolated lab' >&2; exit 2; }
+	ISP_BGP_PROFILE="$(PROFILE)" $(PYTHON) -m pytest -q tests/integration/test_bgp.py
+
+performance-qos:
+	@[ "$(APPLY)" = 1 ] || { echo 'Requires APPLY=1 and an owned Stage 08 lab' >&2; exit 2; }
+	ISP_QOS_PROFILE="$(PROFILE)" ISP_QOS_CAPACITY="$(CAPACITY_FIXTURE)" $(PYTHON) -m pytest -q tests/performance/test_qos.py

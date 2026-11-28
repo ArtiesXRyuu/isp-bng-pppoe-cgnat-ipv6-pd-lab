@@ -4,7 +4,7 @@ import os
 import subprocess
 from pathlib import Path
 
-from automation.runtime import LabError, docker
+from automation.runtime import LabError, bounded_timeout, docker
 
 
 def namespace_run(row, *args, check=True, timeout=12, capture=True):
@@ -25,7 +25,7 @@ def namespace_run(row, *args, check=True, timeout=12, capture=True):
             capture_output=capture,
             text=True,
             check=False,
-            timeout=timeout,
+            timeout=bounded_timeout(args[0], timeout),
         )
     if check and result.returncode:
         raise LabError(f"{row['Name']}: namespaced {args[0]} failed: {result.stderr}")

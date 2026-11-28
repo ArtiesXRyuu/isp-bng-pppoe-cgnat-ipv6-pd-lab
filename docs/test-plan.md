@@ -173,3 +173,16 @@ before a complete N04 pass.
 Use the opt-in smoke and full integration targets. Six active leases
 require the explicitly authorized SQL capacity fixture. Static and
 localhost tests do not satisfy the capture requirements.
+
+## Stage 08 routing and QoS
+
+| ID | Required live evidence |
+| --- | --- |
+| R01 | Dual eBGP transport sessions, exact policy, Zebra and kernel paths, IPv4 NAT444 and source-preserving IPv6 |
+| R02 | Locally originated forbidden routes, export suppression, received BGP UPDATE and absent forbidden RIB/FIB routes |
+| R03 | Owned transit down/up, withdrawal, no static fallback, isolation, restored service and measured elapsed convergence |
+| R04 | Three repetitions per benchmark scenario, correct tc, capacity baseline, all plans and dual-stack aggregate rate |
+| R05 | Authenticated upgrade and downgrade, verified SQL/NAS/tc state, measured rates and original-plan restoration |
+
+Userspace parser or loopback results are separate from R01–R05. The
+integration and performance commands require explicit opt-in.
