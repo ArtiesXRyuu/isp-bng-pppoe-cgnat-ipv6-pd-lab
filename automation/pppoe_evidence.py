@@ -732,7 +732,9 @@ def exercise_isolation(directory, fixture, sub, *, active=None, other_ppp=None):
             (s["local"] for s in fixture.status()["sessions"] if s["subscriber"] != sub),
             fixture.book["bngs"][other["home"]]["end"],
         )
-    destinations = [simulated, "192.0.2.123", other_ppp, other_lan]
+    destinations = ["192.0.2.123", other_ppp, other_lan]
+    if not fixture.cgnat:
+        destinations.insert(0, simulated)
     defaults = host_defaults(fixture.book, plan)
     lan = node, circuit["lan"]
     other_path = other["host"], other_end["interface"]
@@ -1115,6 +1117,8 @@ def service_action(fixture, args, instance):
     if action in {"connect", "reconnect"}:
         fixture.connect(sub)
         print(json.dumps(wait_session(fixture, sub), indent=2))
+        if fixture.cgnat:
+            print(json.dumps(fixture.cgnat.sync(fixture), indent=2))
     if action == "capture":
         meta = fixture.state()
         require(not (args.retain_raw and meta["pap"]), "raw PAP capture is prohibited")

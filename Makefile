@@ -26,7 +26,9 @@ help:
 	  'make pppoe-config PROFILE=smoke|full  Render secret-free templates' \
 	  'make check-pppoe  Validate both deterministic PPPoE profiles' \
 	  'make pppoe-status PROFILE=smoke|full  Inspect the owned fixture' \
-	  'make integration-pppoe APPLY=1 AAA=1  Run approved PPP runtime tests'
+	  'make integration-pppoe APPLY=1 AAA=1  Run approved PPP runtime tests' \
+	  'make cgnat-config PROFILE=smoke|full  Render deterministic Stage 06 policy' \
+	  'make integration-cgnat PROFILE=smoke|full APPLY=1  Run authorized NAT444 checks'
 
 lint:
 	$(PYTHON) -m ruff check .
@@ -55,6 +57,7 @@ PROFILE ?= smoke
 APPLY ?= 0
 PROBE ?= 0
 SCAN ?= 0
+CGNAT ?= 0
 
 topology:
 	$(PYTHON) -m automation.topology --profile "$(PROFILE)" --inventory "$(INVENTORY)"
@@ -63,7 +66,7 @@ check-topology:
 	$(PYTHON) -m automation.topology --check --inventory "$(INVENTORY)"
 
 preflight:
-	PYTHON="$(PYTHON)" scripts/preflight.sh --profile "$(PROFILE)" $(if $(filter 1,$(PROBE)),--probe)
+	PYTHON="$(PYTHON)" scripts/preflight.sh --profile "$(PROFILE)" $(if $(filter 1,$(PROBE)),--probe) $(if $(filter 1,$(CGNAT)),--cgnat)
 
 bootstrap:
 	scripts/bootstrap.sh $(if $(filter 1,$(APPLY)),--apply)
@@ -72,7 +75,7 @@ build:
 	PYTHON="$(PYTHON)" scripts/build.sh $(if $(filter 1,$(SCAN)),--scan)
 
 deploy:
-	PYTHON="$(PYTHON)" scripts/deploy.sh --profile "$(PROFILE)" $(if $(filter 1,$(APPLY)),--apply)
+	PYTHON="$(PYTHON)" scripts/deploy.sh --profile "$(PROFILE)" $(if $(filter 1,$(APPLY)),--apply) $(if $(filter 1,$(CGNAT)),--cgnat)
 
 healthcheck:
 	PYTHON="$(PYTHON)" scripts/healthcheck.sh --profile "$(PROFILE)"
@@ -146,3 +149,32 @@ subscriberctl:
 integration-radius integration-accounting integration-coa:
 	@[ "$(APPLY)" = 1 ] || { echo 'Requires APPLY=1 on an authorized isolated lab' >&2; exit 2; }
 	ISP_AAA_PROFILE="$(PROFILE)" $(PYTHON) -m pytest tests/integration/test_$(patsubst integration-%,%,$@).py
+
+
+.PHONY: cgnat-config check-cgnat check-ipv4-routes nat-map cgnat-status nat-events nat-trace
+.PHONY: configure-cgnat cgnat-sync integration-cgnat integration-cgnat-exhaustion
+
+cgnat-config:
+	$(PYTHON) -m automation.render_cgnat --profile "$(PROFILE)" --inventory "$(INVENTORY)"
+
+check-cgnat:
+	$(PYTHON) -m automation.render_cgnat --check --inventory "$(INVENTORY)"
+
+check-ipv4-routes:
+	$(PYTHON) -m automation.render_cgnat --check --routes-only --inventory "$(INVENTORY)"
+
+nat-map: cgnat-config
+	@printf '%s\n' "generated/cgnat/$(PROFILE)/mapping.json" "generated/cgnat/$(PROFILE)/mapping.csv"
+
+configure-cgnat cgnat-sync:
+	$(PYTHON) -m automation.lifecycle $@ --profile "$(PROFILE)" $(if $(filter 1,$(APPLY)),--apply)
+
+cgnat-status nat-events:
+	$(PYTHON) -m automation.lifecycle $@ --profile "$(PROFILE)"
+
+nat-trace:
+	$(PYTHON) -m automation.lifecycle nat-trace --profile "$(PROFILE)" $(ARGS)
+
+integration-cgnat integration-cgnat-exhaustion:
+	@[ "$(APPLY)" = 1 ] || { echo 'Requires APPLY=1 on an authorized isolated lab' >&2; exit 2; }
+	ISP_CGNAT_PROFILE="$(PROFILE)" ISP_CGNAT_CAPACITY="$(CAPACITY_FIXTURE)" ISP_CGNAT_EXHAUSTION="$(if $(filter integration-cgnat-exhaustion,$@),1,0)" $(PYTHON) -m pytest tests/integration/test_cgnat.py

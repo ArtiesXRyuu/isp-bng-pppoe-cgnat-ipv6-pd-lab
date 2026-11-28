@@ -156,3 +156,18 @@ Stage 05 final hardening makes IPv4 attribution explicit. The read-only
 lookup reports a verified match only for a complete, uncontested observed
 interval. RADIUS readiness does not create subscriber admissions.
 [Accounting and Stage 06 correlation](docs/operations/accounting.md)
+
+## Stage 06 deterministic IPv4 CGNAT
+
+Stage 06 adds an opt-in NAT444 path to the isolated Internet simulator at
+203.0.113.10. Smoke uses one BNG and 198.51.100.10. Full adds the second BNG
+and 198.51.100.11. Generate and inspect either profile locally with
+`make cgnat-config PROFILE=smoke` or `make cgnat-config PROFILE=full`.
+`make check-cgnat check-ipv4-routes` checks deterministic artifacts for both.
+
+See the [NAT444 architecture](docs/architecture/nat444.md),
+[deployment and recovery procedure](docs/operations/cgnat.md),
+[event retention policy](docs/operations/nat-event-collection.md) and
+[read-only trace tool](docs/operations/nat-trace.md). Live NAT444 acceptance
+requires the capabilities and verified package pins in
+[host requirements](docs/deployment/requirements.md).

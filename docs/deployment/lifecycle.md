@@ -100,3 +100,12 @@ any operator-managed purge. Failed schema migrations roll back automatically.
 For an applied schema change, use a new forward migration or restore a
 verified backup into isolated storage. Destructive rollback is separate
 from normal migration and destroy commands.
+
+## Stage 06 lifecycle
+
+`CGNAT=1` selects the optional evidence mount at deploy time. Apply Stage 03
+access, configure AAA and then configure CGNAT before starting PPPoE. The
+CGN binds a distinct private directory for each instance. The deployment
+verifies the mount, owned routes, namespace identity, collector and simulator.
+The usual destroy preserves the mount's source directory. See the
+[CGNAT operational procedure](../operations/cgnat.md).

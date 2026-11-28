@@ -128,3 +128,20 @@ its exact signed Noble package versions. The offline Accel-PPP harness
 uses ISP_AAA_TEST_ACCEL_ARCHIVE and exercises validators in memory after
 verifying and applying the pinned patch. These suites do not complete
 A01–A05.
+
+## Stage 06 acceptance
+
+| ID | Evidence needed | Managed cloud status |
+| --- | --- | --- |
+| N01 | LAN and PPP captures correlate actual IPCP translation and the return path | BLOCKED |
+| N02 | Both smoke circuits, and both BNG paths in full, agree across TCP/UDP echo, port map, conntrack and captures | BLOCKED |
+| N03 | End-to-end TCP/UDP/ICMP, return routing and DF 1464/1465 boundary | BLOCKED |
+| N04 | Measured deny counters and packet captures, exhaustion and cleanup/reuse fault cases | BLOCKED |
+| N05 | Actual flow events, Accounting-Start and Stop, and a Class-matched read-only trace | BLOCKED |
+
+Default CI uses the allocator, route and policy renderer tests, local socket
+services and PostgreSQL/FreeRADIUS userspace tests. Live runs and the separate
+bounded port allocation workload explicitly opt in on an authorized host.
+The N04 workload covers only the implemented denial and block-capacity cases.
+Full resource-limit, failure/reassignment and packet-injection coverage is
+tracked in the [CGNAT operational procedure](operations/cgnat.md).

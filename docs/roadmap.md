@@ -7,7 +7,7 @@
 | 03 | Implement bridged access, C-VLAN isolation, QinQ trunks, and aggregation | Code implemented. Live validation BLOCKED. |
 | 04 | Bring up CPE PPPoE and Accel-PPP session termination | Code implemented. Live validation BLOCKED. |
 | 05 | Integrate FreeRADIUS and PostgreSQL authentication, subscriber profiles, and accounting | NOT RUN |
-| 06 | Implement deterministic IPv4 CGNAT, port maps, and return routing | NOT RUN |
+| 06 | Implement deterministic IPv4 CGNAT, port maps, and return routing | Code implemented. Live validation BLOCKED. |
 | 07 | Implement IPv6CP, DHCPv6-PD, routed delegations, and subscriber LAN advertisements | NOT RUN |
 | 08 | Routing, BGP, and QoS, including FRRouting eBGP and rate-policy verification | NOT RUN |
 | 09 | Security and resilience, including policy enforcement and controlled recovery | NOT RUN |

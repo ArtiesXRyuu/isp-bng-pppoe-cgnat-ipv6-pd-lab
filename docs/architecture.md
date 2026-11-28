@@ -106,3 +106,9 @@ network carries these exchanges and Dynamic Authorization. The existing
 access VLANs, IPv4 pools, LAB forwarding boundaries, and topology profiles
 remain authoritative for physical subscriber access. See the [AAA port
 matrix](operations/aaa.md) and [accounting contract](operations/accounting.md).
+
+## Stage 06 IPv4 subscriber path
+
+The [NAT444 architecture](architecture/nat444.md) defines the CPE and CGN
+translation points, provider routes, subscriber grants, and segregation
+from the management network.

@@ -207,6 +207,18 @@ def main():
             if args.action in {"suspend", "disconnect", "plan", "reset-password", "reconcile"}:
                 fixture = Fixture(path, args.profile, rows, execute, docker, aaa=aaa)
                 try:
+                    if (
+                        plan.get("cgnat")
+                        and (path / "cgnat.json").exists()
+                        and (
+                            args.action in {"suspend", "disconnect"}
+                            or args.action == "reconcile"
+                            and aaa.db.subscriber_state(args.username) != "active"
+                        )
+                    ):
+                        from automation.lifecycle import cgnat_context
+
+                        cgnat_context(path, plan, info, rows, aaa).revoke_subscriber(args.username)
                     result["runtime"] = apply_runtime(aaa, fixture, args, actor, old)
                 except (LabError, OSError, ValueError):
                     result["runtime"] = "UNVERIFIED; inspect durable pending actions and reconcile"

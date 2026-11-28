@@ -112,6 +112,11 @@ def topology(plan, instance=None):
 
             mount = database_storage(plan["profile"], instance) / "postgres"
             nodes[name]["binds"] = [f"{mount}:{DB_DIR}"]
+        if name == "cgn-01" and instance is not None and plan.get("cgnat"):
+            from automation.cgnat import evidence_storage
+            from automation.render_cgnat import EVIDENCE_DIR
+
+            nodes[name]["binds"] = [f"{evidence_storage(plan['profile'], instance)}:{EVIDENCE_DIR}"]
         if node["role"] in PPP_ROLES:
             nodes[name]["devices"] = ["/dev/ppp"]
     return {

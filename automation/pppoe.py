@@ -65,7 +65,7 @@ def private_file(execute, row, path, content):
     )
 
 
-def cpe_rules(circuit):
+def cpe_rules(circuit, simulation=None, ports=None):
     host, lan = circuit["host_ip"], circuit["lan"]
     table = "inet isp_bng_baseline"
     outbound = (
@@ -80,6 +80,38 @@ def cpe_rules(circuit):
         f"tcp flags & syn == syn tcp option maxseg size > {TCP_MSS} "
         f"tcp option maxseg size set {TCP_MSS}"
     )
+    related, service_rules, service_output, service_forward = (), (), (), ()
+    if simulation:
+        from automation.render_cgnat import RELATED, protocols
+
+        associated = f"ct original ip daddr {simulation} ct state related {RELATED}"
+        related = (
+            f'add rule {table} input iifname "{PPP_DEVICE}" meta iif @ppp_ifindex '
+            f"{associated} accept",
+            f'add rule {table} ppp_forward iifname "{PPP_DEVICE}" oifname "{lan}" '
+            f"ip daddr {host} meta iif @ppp_ifindex {associated} accept",
+        )
+        service_rules = (
+            f"add chain {table} ppp_simulator",
+            f"add chain {table} ppp_fragments {{ type filter hook prerouting "
+            "priority -450; policy accept; }",
+            *(
+                f"add rule {table} ppp_simulator {match} return"
+                for match in protocols(simulation, ports)
+            ),
+            f"add rule {table} ppp_simulator counter drop",
+            f'add rule {table} ppp_fragments iifname "{lan}" ip daddr {simulation} '
+            "ip frag-off & 0x3fff != 0 counter drop",
+            f'add rule {table} ppp_fragments iifname "{PPP_DEVICE}" '
+            "ip frag-off & 0x3fff != 0 counter drop",
+        )
+        service_output = (
+            f'add rule {table} output oifname "{PPP_DEVICE}" ip daddr {simulation} '
+            "jump ppp_simulator",
+        )
+        service_forward = (
+            f"add rule {table} ppp_forward {outbound} ip daddr {simulation} jump ppp_simulator",
+        )
     return "\n".join(
         (
             f"add set {table} ppp_active {{ type ipv4_addr; }}",
@@ -88,11 +120,15 @@ def cpe_rules(circuit):
             f"insert rule {table} forward jump ppp_forward",
             f"add counter {table} ppp_lan_drop",
             f"add counter {table} ppp_output_drop",
+            *service_rules,
+            *service_output,
             f'add rule {table} output oifname "{PPP_DEVICE}" ip daddr @ppp_active '
             "meta oif @ppp_ifindex accept",
             f'add rule {table} output oifname "{PPP_DEVICE}" counter name "ppp_output_drop" drop',
             f'add rule {table} input iifname "{PPP_DEVICE}" ip saddr @ppp_active '
             "meta iif @ppp_ifindex accept",
+            *service_forward,
+            *related,
             f'add rule {table} input iifname "{PPP_DEVICE}" drop',
             f"add rule {table} ppp_forward {outbound} {clamp}",
             f"add rule {table} ppp_forward {inbound} {clamp}",
@@ -211,11 +247,14 @@ def checked_session(entry, book, bng, cpe_pair, bng_pair, mtu):
 
 
 class Fixture:
-    def __init__(self, path, profile, rows, execute, docker, *, aaa=None):
+    def __init__(self, path, profile, rows, execute, docker, *, aaa=None, cgnat=None):
         self.path = path
         self.rows = rows
         self.execute = execute
         self.aaa = aaa
+        self.cgnat = cgnat
+        self.simulation = cgnat.plan["simulation"] if cgnat else None
+        self.services = cgnat.plan["services"] if cgnat else None
         self.docker = docker
         self.book = pppoe_plan(profile, load_inventory(path / "inventory.json"))
         self.meta = path / "pppoe.json"
@@ -289,7 +328,14 @@ class Fixture:
             self.exec(node, "test", "-x", HELPER)
             self.exec(node, "test", "-r", "/usr/local/lib/isp-pppoe/pppoe.so")
             self.exec(node, "conntrack", "-V")
-            self.exec(node, "nft", "-c", "-f", "-", input_text=cpe_rules(circuit))
+            self.exec(
+                node,
+                "nft",
+                "-c",
+                "-f",
+                "-",
+                input_text=cpe_rules(circuit, self.simulation, self.services),
+            )
 
     def setup(self, args):
         authorize(self.book["profile"], args)
@@ -328,14 +374,23 @@ class Fixture:
                 node = circuit["cpe"]
                 self.exec(node, "install", "-d", "-m", "0700", RUN_DIR)
                 bng = self.book["bngs"][circuit["home"]]
-                net = f"{circuit['host_ip']} {bng['peer']} {bng['start']} {bng['end']}\n"
+                net = f"{circuit['host_ip']} {bng['peer']} {bng['start']} {bng['end']}"
+                if self.simulation:
+                    net += f" {self.simulation}"
+                net += "\n"
                 private_file(self.execute, self.rows[node], f"{RUN_DIR}/network", net)
                 password = self.aaa.db.credential(sub)
                 name = "/etc/ppp/pap-secrets" if args.pap_test else SECRET_PATH
                 private_file(
                     self.execute, self.rows[node], name, f"{sub} {bng['ac']} {password} *\n"
                 )
-                self.exec(node, "nft", "-f", "-", input_text=cpe_rules(circuit))
+                self.exec(
+                    node,
+                    "nft",
+                    "-f",
+                    "-",
+                    input_text=cpe_rules(circuit, self.simulation, self.services),
+                )
                 self.exec(node, HELPER, "expect-down")
                 # Docker mounts proc/sys read-only. This affects just the owned CPE namespace.
                 namespace_run(self.rows[node], "sysctl", "-w", "net.ipv4.ip_forward=1")
@@ -364,6 +419,8 @@ class Fixture:
                     if self.aaa.db.subscriber_state(sub) == "active":
                         self.connect(sub)
                         wait_session(self, sub)
+                if self.cgnat:
+                    self.cgnat.sync(self)
         except (Exception, KeyboardInterrupt):
             for name in self.book["bngs"]:
                 self.worker(name, "stop")
@@ -489,7 +546,9 @@ class Fixture:
         forward_peer, nat_peer, forward_link, nat_link = self.ppp_sets(node)
         # nft 1.0.9 prints known interface indexes as names, even in numeric JSON.
         require(
-            forward_peer == nat_peer == [peer]
+            sorted(forward_peer)
+            == sorted(nat_peer)
+            == sorted([peer, self.simulation] if self.simulation else [peer])
             and forward_link == nat_link
             and forward_link in ([PPP_DEVICE], [str(ifindex)]),
             f"{node}: inactive or unexpected PPP forwarding or NAT address",
@@ -514,6 +573,8 @@ class Fixture:
         )
 
     def disconnect(self, sub):
+        if self.cgnat:
+            self.cgnat.revoke_subscriber(sub)
         circuit = self.book["subscribers"][sub]
         node = circuit["cpe"]
         self.exec(node, HELPER, "expect-down")
@@ -578,7 +639,7 @@ class Fixture:
     def verify_policy(self):
         for circuit in self.book["subscribers"].values():
             name = circuit["cpe"]
-            desired = cpe_rules(circuit)
+            desired = cpe_rules(circuit, self.simulation, self.services)
             self.policy_chain(
                 name,
                 "inet",
@@ -603,6 +664,19 @@ class Fixture:
                 ("nat", "postrouting", 100, "accept"),
                 policy_rules(desired, "ip", "isp_ppp_nat", "srcnat"),
             )
+            if self.cgnat:
+                for chain, spec in (
+                    ("ppp_simulator", None),
+                    ("ppp_fragments", ("filter", "prerouting", -450, "accept")),
+                ):
+                    self.policy_chain(
+                        name,
+                        "inet",
+                        "isp_bng_baseline",
+                        chain,
+                        spec,
+                        policy_rules(desired, "inet", "isp_bng_baseline", chain),
+                    )
             self.verify_endpoint_chains(name, desired)
             for family, table, setting, datatype in (
                 ("inet", "isp_bng_baseline", "ppp_active", "ipv4_addr"),
@@ -628,7 +702,12 @@ class Fixture:
         for name, bng in self.book["bngs"].items():
             self.verify_endpoint_chains(name, bng_rules(bng))
             self.policy_chain(
-                name, "inet", "isp_bng_baseline", "forward", ("filter", "forward", 0, "drop"), []
+                name,
+                "inet",
+                "isp_bng_baseline",
+                "forward",
+                ("filter", "forward", 0, "drop"),
+                ["jump cgnat_forward"] if self.cgnat else [],
             )
 
     def verify_endpoint_chains(self, node, desired):
@@ -692,6 +771,7 @@ def normalized_policy(rule):
     rule = rule.replace("tcp flags & syn == syn", "tcp flags & syn syn")
     rule = rule.replace("tcp flags syn", "tcp flags & syn syn")
     rule = re.sub(r"\bmeta (iif|oif) ", r"\1 ", rule)
+    rule = re.sub(r"ip frag-off & 0x0*3fff != (?:0x)?0+", "ip frag-off & 0x3fff != 0", rule)
 
     def states(match):
         return "ct state " + ",".join(sorted(state.strip() for state in match[1].split(",")))

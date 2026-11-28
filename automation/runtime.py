@@ -31,8 +31,10 @@ FEATURES = {
     "tc flower": ("NET_CLS_FLOWER", "cls_flower", "basic"),
     "tc matchall": ("NET_CLS_MATCHALL", "cls_matchall", "basic"),
     "tc gact": ("NET_ACT_GACT", "act_gact", "basic"),
-    "nf_conntrack": ("NF_CONNTRACK", "nf_conntrack", "later"),
-    "nf_nat": ("NF_NAT", "nf_nat", "later"),
+    "nf_conntrack": ("NF_CONNTRACK", "nf_conntrack", "cgnat"),
+    "nf_nat": ("NF_NAT", "nf_nat", "cgnat"),
+    "nf_conntrack events": ("NF_CONNTRACK_EVENTS", None, "cgnat"),
+    "nf_conntrack netlink": ("NF_CT_NETLINK", "nf_conntrack_netlink", "cgnat"),
     "Traffic Control": ("NET_SCHED", None, "later"),
 }
 
@@ -366,7 +368,7 @@ def preflight(plan, probe=False):
         "BNG/CPE device mapping requires a readable/writable character device",
     )
     for name, (evidence, tier) in kernel_evidence().items():
-        if tier == "basic":
+        if tier == "basic" or tier == "cgnat" and plan.get("cgnat"):
             check(
                 f"kernel {name}",
                 evidence in {"built in", "loaded", "available as module; active state unverified"}
@@ -384,6 +386,8 @@ def preflight(plan, probe=False):
         ("runtime pins", lambda: gate(lock, "deploy") or "verified Stage 02 image pins"),
         ("subnets and lab names", lambda: verify_conflicts(plan) or "no conflicts"),
     )
+    if plan.get("cgnat"):
+        operations += (("AAA pins", lambda: gate(lock, "aaa") or "verified Stage 05 image pins"),)
     for label, operation in operations:
         try:
             check(label, True, operation())

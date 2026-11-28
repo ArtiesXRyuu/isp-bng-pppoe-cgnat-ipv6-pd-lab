@@ -1,0 +1,11 @@
+# Destinations and next hops resolve through topology/inventory.yml.
+transit:
+  - link: edge-upstream
+    node: EDGE-01
+    destination: simulated-service
+  - link: edge-upstream
+    node: UPSTREAM-01
+    destination: external-pool
+  - link: upstream-internet
+    node: INTERNET-01
+    destination: external-pool

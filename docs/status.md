@@ -148,3 +148,14 @@ integrity checks to new admissions and allocation intervals. Signed
 readiness leaves no accounting-like records. CoA and Disconnect require
 the active Class and a short replay window. Live A01–A05 remain BLOCKED.
 The existing signed package, image security, and runtime gates still apply.
+
+## Stage 06
+
+The codebase includes inventory-derived IPv4 routes, deterministic TCP/UDP
+mapping, isolated NAT444 policy, simulator services, a scoped generation gate
+and conntrack collector, and read-only SQL attribution. The userspace
+checks do not establish live NAT444 behavior. N01, N02, N03, N04 and N05 are
+blocked in the managed environment. The host prerequisites and unresolved
+Ubuntu Snapshot/image and Stage 05 package pins still apply. Stage 07
+runtime work requires a verified Stage 06 deployment and the NAT444 acceptance
+evidence from that environment.
