@@ -165,6 +165,60 @@ def classify(values, target, capacity, *, enforced, measured, blocked=False, con
     return {**result, "status": "FAIL", "reason": "receiver goodput outside tolerance"}
 
 
+def summarize(repetitions, baseline):
+    """Classify only repeated evidence for the same deployment and subscriber generation."""
+    require(
+        len(repetitions) == 3 and 1 <= len(repetitions[0]) <= 2,
+        "three complete subscriber measurement repetitions are required",
+    )
+    first = repetitions[0][0]
+    trials = [row["trial"] for row in repetitions[0]]
+    target = first["target_bps"]
+    records = []
+    for group in repetitions:
+        require([row["trial"] for row in group] == trials, "measurement scenarios changed")
+        for row in group:
+            require(
+                all(row[key] == first[key] for key in ("instance", "generation", "session"))
+                and row["target_bps"] == target
+                and row["exit"] == 0,
+                "subscriber, session, service rate or outcome changed between repetitions",
+            )
+            records.append(row)
+    baseline_rate = None
+    if baseline is not None:
+        require(baseline["instance"] == first["instance"], "capacity belongs to a different lab")
+        require(
+            baseline["trial"]["direction"] == trials[0]["direction"]
+            and baseline["trial"]["streams"] == trials[0]["streams"]
+            and baseline["trial"]["family"] in {trial["family"] for trial in trials},
+            "capacity was measured for a different direction or service path",
+        )
+        baseline_rate = baseline["receiver_bps"]
+    contended = any(
+        cpu["throttled_usec"] > 250_000
+        or (cpu["quota"] is not None and cpu["cores"] >= 0.95 * cpu["quota"] / cpu["period"])
+        for row in records
+        for cpu in row["cpu"].values()
+    )
+    result = classify(
+        [sum(row["receiver_bps"] for row in group) for group in repetitions],
+        target,
+        baseline_rate,
+        enforced=True,
+        measured=True,
+        contended=contended,
+    )
+    return {
+        **result,
+        "session": first["session"],
+        "raw": [[row["raw"] for row in group] for group in repetitions],
+        "offered_bps": [trial["offered_bps"] for trial in trials],
+        "capacity_raw": baseline.get("raw") if baseline else None,
+        "capacity_method": baseline.get("method") if baseline else None,
+    }
+
+
 def iperf_arguments(address, port, trial, duration=DURATION, omit=OMIT):
     return (
         "iperf3",
@@ -452,6 +506,8 @@ class Bench:
             )
         trial = Trial(family, direction, streams, offered_bps=320_000_000 // streams)
         result = self.run_raw("edge-01", local, CAPACITY_PORT, trial)
+        with lab_lock(wait=8):
+            self.verify()
         return {
             **result,
             "trial": asdict(trial),
@@ -494,10 +550,14 @@ def temporary_plan(bench, subscriber, plan, *, restore=None):
     if old == plan:
         yield {"sql": "unchanged"}
         return
+    applied = None
     try:
-        yield change_plan(bench.profile, subscriber, plan)
+        applied = change_plan(bench.profile, subscriber, plan)
+        yield applied
     finally:
-        change_plan(bench.profile, subscriber, old)
+        restoration = change_plan(bench.profile, subscriber, old)
+        if applied is not None:
+            applied["restoration"] = restoration
         if restore is not None:
             restore(subscriber, old)
         require(
@@ -543,23 +603,12 @@ def main():
                 for streams in (1, 4):
                     trial = Trial(family, direction, streams)
                     capacity = bench.capacity(family, direction, streams) if args.capacity else None
-                    measurements = [bench.measure(args.subscriber, (trial,))[0] for _ in range(3)]
+                    measurements = [bench.measure(args.subscriber, (trial,)) for _ in range(3)]
                     reports.append(
                         {
                             "trial": asdict(trial),
                             "capacity": capacity,
-                            **classify(
-                                [row["receiver_bps"] for row in measurements],
-                                measurements[0]["target_bps"],
-                                capacity["receiver_bps"] if capacity else None,
-                                enforced=True,
-                                measured=True,
-                                contended=any(
-                                    cpu["throttled_usec"] > 250_000
-                                    for row in measurements
-                                    for cpu in row["cpu"].values()
-                                ),
-                            ),
+                            **summarize(measurements, capacity),
                         }
                     )
                     atomic_json(output / "results.json", reports)

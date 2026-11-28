@@ -112,9 +112,51 @@ def test_profile_restored_even_if_plan_test_fails(monkeypatch):
     def change(profile, user, plan):
         calls.append((profile, user, plan))
         context["profile"] = plan
+        return {"profile": plan, "runtime": "CoA-ACK; verified"}
 
     monkeypatch.setattr(throughput, "change_plan", change)
     with pytest.raises(RuntimeError):
-        with throughput.temporary_plan(bench, "SUB-001", "standard"):
+        with throughput.temporary_plan(bench, "SUB-001", "standard") as applied:
             raise RuntimeError("failed test")
     assert calls == [("smoke", "SUB-001", "standard"), ("smoke", "SUB-001", "basic")]
+    assert applied["restoration"] == {"profile": "basic", "runtime": "CoA-ACK; verified"}
+
+
+def test_summary_rejects_session_replacement_and_wrong_capacity():
+    trial = {"family": 6, "direction": "download", "streams": 1, "offered_bps": None}
+    result = {
+        "instance": "test",
+        "generation": "g",
+        "session": {"class": "first"},
+        "trial": trial,
+        "target_bps": 25_000_000,
+        "receiver_bps": 24_000_000,
+        "raw": "trial.raw.json",
+        "exit": 0,
+        "cpu": {"bng": {"cores": 0.1, "quota": 100000, "period": 100000, "throttled_usec": 0}},
+    }
+    baseline = {"instance": "test", "trial": trial, "receiver_bps": 32_000_000}
+    assert throughput.summarize([[result]] * 3, baseline)["status"] == "PASS"
+    with pytest.raises(LabError, match="session"):
+        throughput.summarize(
+            [[result], [result], [{**result, "session": {"class": "second"}}]], baseline
+        )
+    with pytest.raises(LabError, match="different lab"):
+        throughput.summarize([[result]] * 3, {**baseline, "instance": "different"})
+
+
+def test_summary_checks_cpu_capacity_pressure():
+    trial = {"family": 4, "direction": "upload", "streams": 1, "offered_bps": None}
+    row = {
+        "instance": "test",
+        "generation": "g",
+        "session": {"class": "first"},
+        "trial": trial,
+        "target_bps": 5_000_000,
+        "receiver_bps": 4_700_000,
+        "raw": "trial.raw.json",
+        "exit": 0,
+        "cpu": {"bng": {"cores": 0.96, "quota": 100000, "period": 100000, "throttled_usec": 0}},
+    }
+    baseline = {"instance": "test", "trial": trial, "receiver_bps": 7_000_000}
+    assert throughput.summarize([[row]] * 3, baseline)["status"] == "INCONCLUSIVE"

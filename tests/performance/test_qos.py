@@ -10,7 +10,7 @@ from automation.lifecycle import docker_endpoint, lab_lock
 from automation.nat_events import atomic_json
 from automation.pppoe import poll
 from automation.qos import ERRORS, inspect
-from automation.throughput import Trial, classify, owned_bench, reserve, temporary_plan
+from automation.throughput import Trial, owned_bench, reserve, summarize, temporary_plan
 
 PROFILE = os.getenv("ISP_QOS_PROFILE")
 CAPACITY = os.getenv("ISP_QOS_CAPACITY") == "1"
@@ -54,28 +54,8 @@ def ready(bench, sub, plan):
 
 
 def evaluate(bench, sub, trials, baseline):
-    results = [bench.measure(sub, trials) for _ in range(3)]
-    target = results[0][0]["target_bps"]
-    assert all(one["target_bps"] == target for pair in results for one in pair)
-    assert all(one["session"] == results[0][0]["session"] for pair in results for one in pair)
-    value = classify(
-        [sum(one["receiver_bps"] for one in pair) for pair in results],
-        target,
-        baseline["receiver_bps"] if baseline else None,
-        enforced=True,
-        measured=True,
-        contended=any(
-            cpu["throttled_usec"] > 250_000
-            for pair in results
-            for one in pair
-            for cpu in one["cpu"].values()
-        ),
-    )
-    return {
-        **value,
-        "raw": [[one["raw"] for one in pair] for pair in results],
-        "offered_bps": [trial.offered_bps for trial in trials],
-    }
+    repetitions = [bench.measure(sub, trials) for _ in range(3)]
+    return summarize(repetitions, baseline)
 
 
 @pytest.mark.parametrize("profile", ["basic", "standard", "premium"])
@@ -123,40 +103,69 @@ def test_r04_rate_matrix_and_aggregate_qos(bench, profile):
         pytest.skip("R04 INCONCLUSIVE: capacity or measurement evidence is insufficient")
 
 
+def identity(row):
+    return row["class"], row["sid"], row["ifindex"]
+
+
+def measure_profile(bench, subscriber, trials, snapshot):
+    measurements = [bench.measure(subscriber, (trial,))[0] for trial in trials]
+    assert all(identity(row["session"]) == identity(snapshot) for row in measurements)
+    assert all(row["session"]["profile"] == snapshot["profile"] for row in measurements)
+    return measurements
+
+
 def test_r05_coa_changes_both_directions_and_restores(bench):
     sub = select(bench, "basic")
     original = bench.aaa.db.subscriber(sub)["profile"]
     report = {}
     try:
         with temporary_plan(bench, sub, "basic", restore=bench.restore_plan):
-            before = ready(bench, sub, "basic")
+            try:
+                before = ready(bench, sub, "basic")
+            except ERRORS:
+                bench.reconnect(sub)
+                before = ready(bench, sub, "basic")
+                report["starting_profile_mode"] = "reconnect"
             trials = [
                 Trial(family, direction, 1)
                 for family in (4, 6)
                 for direction in ("download", "upload")
             ]
-            report["basic"] = [bench.measure(sub, (trial,))[0] for trial in trials]
+            report["basic"] = measure_profile(bench, sub, trials, before)
             with temporary_plan(bench, sub, "standard", restore=bench.restore_plan) as during:
                 report["upgrade"] = during
                 verdict = during.get("runtime", "")
-                assert isinstance(verdict, str) and verdict.startswith("CoA-ACK;"), verdict
-                changed = ready(bench, sub, "standard")
-                assert (changed["class"], changed["sid"], changed["ifindex"]) == (
-                    before["class"],
-                    before["sid"],
-                    before["ifindex"],
-                )
-                report["standard"] = [bench.measure(sub, (trial,))[0] for trial in trials]
+                if isinstance(verdict, str) and verdict.startswith("CoA-ACK;"):
+                    changed = ready(bench, sub, "standard")
+                    assert identity(changed) == identity(before)
+                    report["upgrade_mode"] = "verified CoA"
+                else:
+                    report["upgrade_mode"] = "reconnect required"
+                    bench.reconnect(sub)
+                    changed = ready(bench, sub, "standard")
+                    assert changed["class"] != before["class"]
+                report["standard"] = measure_profile(bench, sub, trials, changed)
             restored = ready(bench, sub, "basic")
-            report["restored_basic"] = [bench.measure(sub, (trial,))[0] for trial in trials]
-            assert (
-                restored["class"] == before["class"] and restored["tc"]["classifier"] == "u32/all"
+            report["restore_mode"] = (
+                "same session" if identity(restored) == identity(changed) else "new session"
             )
+            report["restored_basic"] = measure_profile(bench, sub, trials, restored)
+            assert restored["tc"]["classifier"] == "u32/all"
             for low, high, back in zip(
                 report["basic"], report["standard"], report["restored_basic"], strict=True
             ):
                 assert high["receiver_bps"] > low["receiver_bps"]
                 assert back["receiver_bps"] < high["receiver_bps"]
+            revert = report["upgrade"].get("restoration", {}).get("runtime", "")
+            assert isinstance(revert, str)
+            if (
+                report["upgrade_mode"] != "verified CoA"
+                or report["restore_mode"] != "same session"
+                or not revert.startswith("CoA-ACK;")
+            ):
+                pytest.fail(
+                    "R05 requires authenticated in-session CoA both ways. Evidence retained."
+                )
     finally:
         atomic_json(bench.output / "r05.json", report)
         assert bench.aaa.db.subscriber(sub)["profile"] == original

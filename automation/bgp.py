@@ -504,8 +504,8 @@ class BGP:
             down = monotonic() - start
             require(unreachable(), "simulator or isolation checks failed during withdrawal")
         finally:
+            start = monotonic()
             self.transit(True)
-        start = monotonic()
         poll(lambda: self.status()["control_plane_ready"], "BGP recovery", 35)
         self.reconcile()
         require(reachable(), "owned HOST reachability did not recover")

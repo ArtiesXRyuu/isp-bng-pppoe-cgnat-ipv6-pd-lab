@@ -292,3 +292,42 @@ the pinned snapshot's InRelease files because the proxy returned HTTP 403.
 The BGP nftables check reached the netlink permission failure. Live R01–R05
 remain blocked on the signed image and kernel gates. The next acceptance
 action is to run the isolated runtime suites once those gates are available.
+
+### Stage 08 resume audit
+
+The interruption point was the draft PR API denial after push of
+`6508c57`. At resume the feature branch and its remote agreed, the
+index and working tree were clean, and no pull ref matched the commit.
+Completed code and the earlier results were preserved.
+
+| Original section | Local implementation | Remaining evidence |
+| --- | --- | --- |
+| 1–2 Scope and Git | COMPLETED. On the requested branch based on the PR #9 merge | Draft PR API access is BLOCKED |
+| 3 FRR and iperf3 dependencies | COMPLETED for image integration and signed Debian references | Target Ubuntu pins and image gates are BLOCKED |
+| 4–5 Peers and policy | COMPLETED for configuration, exact prefixes, and direct AS-path policy | Live peers and route leaks are BLOCKED |
+| 6 Static transition | COMPLETED for the owned route matrix and timed fence | Kernel transition is BLOCKED |
+| 7 RIB/FIB readiness | COMPLETED for independent parsers and status | Live Zebra and kernel comparison is BLOCKED |
+| 8 Withdrawal | COMPLETED for the opt-in link and origin fixtures | Kernel withdrawal and measured recovery are BLOCKED |
+| 9–10 QoS | COMPLETED for service plans, pinned classifier semantics, and tc evidence | Live qdiscs and shared enforcement are BLOCKED |
+| 11–12 Throughput and capacity | COMPLETED for the matrix and independent capacity fixture. Resume enforces identity across all repetitions | Subscriber goodput and sufficient capacity are BLOCKED |
+| 13 Dynamic authorization | COMPLETED for the opt-in CoA case. Resume retains measurements on a replacement session if needed and verifies authentic CoA for both changes | Live acknowledgement, tc and rate evidence are BLOCKED |
+| 14 Deployment | COMPLETED for preflight, ownership, execution, and reservations | Rootful deploy is BLOCKED |
+| 15 Acceptance | COMPLETED for the opt-in cases | R01–R05 are BLOCKED |
+| 16–17 Tests and CI | COMPLETED for regression suites and optional userspace reference tests | Runtime and performance are excluded from default CI |
+| 18 MPLS | COMPLETED as the future design in ADR 0009 | Future design only |
+| 19 Documentation | COMPLETED | Revisit package-specific details when pins resolve |
+| 20 Closure | NEEDS VERIFICATION after resume changes | Rerun static and userspace checks and verify the pushed commit |
+
+The resume changed the throughput classifier and capacity provenance,
+the R05 recovery and restoration fixture, and the recovery timer bounds.
+The reference FRR dry-run and controlled localhost iperf tests are now
+repeatable through `tests/integration/test_stage08_reference.py`.
+
+Resume verification exited 0 for lint, all 408 unit tests, configuration
+and routing checks, smoke/full renders, both canonical IPv4 mapping
+digests, pinned-source inspection and static linters. PostgreSQL,
+FreeRADIUS and Accel-PPP contributed 10 passing userspace tests. Four
+FRR 10.3 dry-runs and eight iperf3 3.18 loopback combinations passed.
+Both Stage 08 preflights exited 2. The seven live acceptance cases
+were collected and skipped. The remaining work is target package
+resolution, image evidence, and isolated live R01–R05.
