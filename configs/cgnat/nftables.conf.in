@@ -1,0 +1,10 @@
+# Generated from inventory. Load only in the owned CGN namespace.
+add chain inet isp_bng_baseline cgnat_forward
+add rule inet isp_bng_baseline forward jump cgnat_forward
+add chain inet isp_bng_baseline cgnat_fragments { type filter hook prerouting priority -450; policy accept; }
+add chain inet isp_bng_baseline cgnat_snat { type nat hook postrouting priority srcnat; policy accept; }
+add chain inet isp_bng_baseline cgnat_egress { type filter hook postrouting priority 110; policy accept; }
+add counter inet isp_bng_baseline cgnat_forward_drop
+add counter inet isp_bng_baseline cgnat_egress_drop
+add counter inet isp_bng_baseline cgnat_fragment_drop
+$rules

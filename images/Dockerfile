@@ -111,6 +111,7 @@ ARG CGNAT_PACKAGES
 RUN --mount=type=secret,id=apt_ca,required=true \
     printf '%s\n' "${CGNAT_PACKAGES:?}" \
     | APT_CA=/run/secrets/apt_ca xargs -r /usr/local/sbin/isp-apt-snapshot
+COPY nat_events.py /usr/local/lib/isp-cgnat/nat_events.py
 USER 65534:65534
 
 FROM base AS router
@@ -128,6 +129,7 @@ ARG ENDPOINT_PACKAGES
 RUN --mount=type=secret,id=apt_ca,required=true \
     printf '%s\n' "${ENDPOINT_PACKAGES:?}" \
     | APT_CA=/run/secrets/apt_ca xargs -r /usr/local/sbin/isp-apt-snapshot
+COPY internet_service.py /usr/local/lib/isp-cgnat/internet_service.py
 USER 65534:65534
 
 FROM base AS lifecycle

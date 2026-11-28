@@ -56,6 +56,11 @@ jobs:
         run: make check-pppoe PYTHON=python
       - name: Validate AAA rendering and SQL migrations
         run: make check-aaa PYTHON=python
+      - name: Validate IPv4 routes and deterministic NAT policy
+        run: |
+          make check-cgnat check-ipv4-routes PYTHON=python
+          make cgnat-config PROFILE=smoke PYTHON=python
+          make cgnat-config PROFILE=full PYTHON=python
 
   userspace-postgresql:
     runs-on: ubuntu-24.04

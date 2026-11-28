@@ -1,0 +1,4 @@
+segment_bytes: 1048576
+segments: 8
+snapshot_interval_seconds: 15
+clock_tolerance_seconds: 2

@@ -5,7 +5,7 @@ root=/run/isp-pppoe
 exec 8>"$root/hook.lock"
 flock -w 4 8
 # Root-only values compiled from the inventory, never supplied by PPP.
-read -r lan_host peer first last < "$root/network"
+read -r lan_host peer first last simulation < "$root/network"
 numeric_ip() {
   printf '%s\n' "$1" | awk -F. '
     NF != 4 { exit 1 }
@@ -31,15 +31,18 @@ NFT
   if [ -f "$root/session" ]; then
     read -r _ _ _ old_local old_peer _ < "$root/session"
     # This deletion is restricted to the owned namespace and prior NAT tuple.
-    code=0
-    output=$(LC_ALL=C conntrack -D -f ipv4 -s "$lan_host" -d "$old_peer" \
-      --reply-dst "$old_local" 2>&1) || code=$?
-    case "$code:$output" in
-      0:*|1:*": 0 flow entries have been deleted.") ;;
-      *)
-        printf '%s\n' "$output" >&2
-        return 1 ;;
-    esac
+    for destination in "$old_peer" "${simulation:-$old_peer}"; do
+      code=0
+      output=$(LC_ALL=C conntrack -D -f ipv4 -s "$lan_host" -d "$destination" \
+        --reply-dst "$old_local" 2>&1) || code=$?
+      case "$code:$output" in
+        0:*|1:*": 0 flow entries have been deleted.") ;;
+        *)
+          printf '%s\n' "$output" >&2
+          return 1 ;;
+      esac
+      [ -n "$simulation" ] || break
+    done
     rm -f "$root/session"
   fi
 }
@@ -75,8 +78,8 @@ case "$action" in
     # Make the session record available for cleanup even if the rule transaction fails.
     mv "$root/session.new" "$root/session"
     if ! nft -f - <<NFT
-add element inet isp_bng_baseline ppp_active { $peer }
-add element ip isp_ppp_nat active { $peer }
+add element inet isp_bng_baseline ppp_active { $peer${simulation:+, $simulation} }
+add element ip isp_ppp_nat active { $peer${simulation:+, $simulation} }
 add element inet isp_bng_baseline ppp_ifindex { $index }
 add element ip isp_ppp_nat ppp_ifindex { $index }
 NFT

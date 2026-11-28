@@ -68,3 +68,19 @@ from Stage 02 preflight and the final release gate. The BNG build enables
 the pinned Accel-PPP RADIUS and shaper modules and checks the dictionary
 and ELF dependencies. FreeRADIUS and PostgreSQL have separate build
 targets plus the existing image scan and SBOM path.
+
+## Stage 06 requirements
+
+The earlier host and image requirements apply. CGN requires nftables NAT,
+conntrack, conntrack events and netlink support. CGN and the simulator use
+Python 3 from the same verified archive as the other image packages. The
+simulator requires bounded iperf3 one-off operation. The owned-node setup
+checks routing, nftables transactions, collector readiness, free disk space,
+clock agreement with PostgreSQL and the Stage 05 reporting role.
+`make preflight PROFILE=smoke CGNAT=1` reports host and lock prerequisites.
+
+Hardening adds a running host systemd manager with transient timer support
+for the opt-in Stage 06 supervisor. The verified nftables build must support
+key timeouts in maps and concatenated sets, PPP link-group metadata, and the
+JSON representation read by the controller. Check these in the owned
+kernel namespaces before treating the forwarding path as ready.

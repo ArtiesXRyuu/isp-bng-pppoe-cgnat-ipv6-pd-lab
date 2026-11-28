@@ -55,3 +55,8 @@ the affected overlap. Historical rows upgraded from migrations 001 and
 
 Stage 06 needs live proof of the admission, allocation, and accounting
 relationship before using this lookup for subscriber attribution.
+
+The Stage 06 [trace command](nat-trace.md) combines this contract with a
+versioned port map, reconciled evidence of the actual flow, and the
+recorded Class of the kernel forwarding grant. It checks for competing
+allocations over the timestamp uncertainty interval using the reporting role.

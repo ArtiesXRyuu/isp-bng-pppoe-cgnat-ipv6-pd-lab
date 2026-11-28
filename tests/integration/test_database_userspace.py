@@ -91,6 +91,26 @@ def test_migration_seed_policy_accounting_and_grants(sql):
     assert sql(lookup.format(start), role="isp_report") == "unique-verified-match"
     assert sql(lookup.format("2000-01-01"), role="isp_report") == "no-match"
 
+    from datetime import timedelta
+    from types import SimpleNamespace
+
+    from automation.nat_trace import lookup as trace_lookup
+    from automation.nat_trace import utc_timestamp
+
+    database = SimpleNamespace(psql=lambda statement, role: sql(statement, role=role))
+    event = utc_timestamp(start)
+    tolerance = timedelta(seconds=2)
+    assert trace_lookup(database, local, event + timedelta(seconds=10), tolerance) == {
+        "result": "unique-verified-match",
+        "username": "SUB-001",
+        "class": token,
+        "candidates": 1,
+    }
+    assert trace_lookup(database, local, event, tolerance) == {"result": "incomplete-evidence"}
+    assert trace_lookup(database, local, event + timedelta(seconds=25), tolerance) == {
+        "result": "incomplete-evidence",
+    }
+
     name, _, source = records[1]
     corrupted = [records[0], (name, "0" * 64, source), *records[2:]]
     assert sql(migration_sql(corrupted), role="isp_owner", allow_failed=True) != 0

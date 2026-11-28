@@ -128,3 +128,34 @@ its exact signed Noble package versions. The offline Accel-PPP harness
 uses ISP_AAA_TEST_ACCEL_ARCHIVE and exercises validators in memory after
 verifying and applying the pinned patch. These suites do not complete
 A01–A05.
+
+## Stage 06 acceptance
+
+| ID | Evidence needed | Managed cloud status |
+| --- | --- | --- |
+| N01 | LAN and PPP captures correlate actual IPCP translation and the return path | BLOCKED |
+| N02 | Both smoke circuits, and both BNG paths in full, agree across TCP/UDP echo, port map, conntrack and captures | BLOCKED |
+| N03 | End-to-end TCP/UDP/ICMP, return routing and DF 1464/1465 boundary | BLOCKED |
+| N04 | Measured deny counters and packet captures, exhaustion and cleanup/reuse fault cases | BLOCKED |
+| N05 | Actual flow events, Accounting-Start and Stop, and a Class-matched read-only trace | BLOCKED |
+
+Default CI uses the allocator, route and policy renderer tests, local socket
+services and PostgreSQL/FreeRADIUS userspace tests. Live runs and the separate
+bounded port allocation workload explicitly opt in on an authorized host.
+The N04 workload covers only the implemented denial and block-capacity cases.
+Full resource-limit, failure/reassignment and packet-injection coverage is
+tracked in the [CGNAT operational procedure](operations/cgnat.md).
+
+### Stage 06 hardening checks
+
+Unit models inject write failures immediately before and after firewall
+transactions, exercise journal mismatch recovery, and step through lease
+expiry and IP quarantine on a controlled clock. Evidence tests damage
+sealed segments, exercise snapshot races, and assert that trace requires
+interval containment. The opt-in runtime suite adds collector restart,
+lease expiry with egress capture, TCP/UDP reuse observation, and a separate
+disposable namespace table-limit probe. The latter uses a pre-existing limit
+of at most 128 entries or skips saturation. The SNAT fault fixture injects one unassigned-port translation and checks
+the postrouting counter and egress capture. Reassignment races and expiry
+with established traffic in both directions require further packet evidence
+before a complete N04 pass.
