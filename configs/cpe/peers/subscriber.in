@@ -13,7 +13,7 @@ refuse-eap
 refuse-mschap
 refuse-mschap-v2
 noipdefault
-noipv6
+$ipv6_options
 noccp
 nopcomp
 noaccomp

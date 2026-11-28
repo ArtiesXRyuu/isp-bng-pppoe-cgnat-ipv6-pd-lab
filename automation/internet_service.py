@@ -16,17 +16,26 @@ CORRELATION = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 
 
 def response(address, peer, protocol, correlation):
+    family = "ipv6" if ":" in address else "ipv4"
     return json.dumps(
         {
-            "remote_ipv4": peer[0],
+            f"remote_{family}": peer[0],
             "remote_port": peer[1],
-            "server_ipv4": address,
+            f"server_{family}": address,
             "protocol": protocol,
             "utc": datetime.now(UTC).isoformat(),
             "id": correlation,
         },
         separators=(",", ":"),
     ).encode()
+
+
+class IPv6HTTPServer(HTTPServer):
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        super().server_bind()
 
 
 class EchoHandler(socketserver.BaseRequestHandler):
@@ -113,15 +122,20 @@ def serve_iperf(address, port, stop):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("address", choices=("203.0.113.10",))
+    parser.add_argument("address", choices=("203.0.113.10", "2001:db8:dead:1::10"))
     parser.add_argument("http", type=int)
     parser.add_argument("udp", type=int)
     parser.add_argument("iperf", type=int)
     args = parser.parse_args()
     stop = threading.Event()
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+    family, http_server = (
+        (socket.AF_INET6, IPv6HTTPServer) if ":" in args.address else (socket.AF_INET, HTTPServer)
+    )
+    with socket.socket(family, socket.SOCK_DGRAM) as udp:
+        if family == socket.AF_INET6:
+            udp.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
         udp.bind((args.address, args.udp))
-        with HTTPServer((args.address, args.http), EchoHandler) as http:
+        with http_server((args.address, args.http), EchoHandler) as http:
             worker = threading.Thread(target=serve_udp, args=(udp, stop), daemon=True)
             iperf = threading.Thread(
                 target=serve_iperf, args=(args.address, args.iperf, stop), daemon=True

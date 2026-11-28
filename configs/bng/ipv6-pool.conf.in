@@ -1,0 +1,2 @@
+[ipv6-pool]
+delegate=$pool,56

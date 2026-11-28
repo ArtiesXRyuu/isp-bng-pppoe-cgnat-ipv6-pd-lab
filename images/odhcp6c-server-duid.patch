@@ -1,0 +1,28 @@
+--- a/src/script.c
++++ b/src/script.c
+@@ -397,0 +398,15 @@
++}
++
++/* DUID state contains the complete DHCPv6 option, including its header. */
++static void export_duid(enum odhcp6c_state state, const char *name)
++{
++	size_t len;
++	const uint8_t *duid = odhcp6c_get_state(state, &len);
++	if (len > 4 && len <= 132) {
++		char text[257];
++		for (size_t i = 4; i < len; ++i)
++			snprintf(text + 2 * (i - 4), 3, "%02x", duid[i]);
++		setenv(name, text, 1);
++	} else {
++		unsetenv(name);
++	}
+@@ -482,0 +498,9 @@
++		export_duid(STATE_CLIENT_ID, "CLIENT_DUID");
++		export_duid(STATE_SERVER_ID, "SERVER_DUID");
++		unsetenv("PD_IAID");
++		const struct odhcp6c_entry *pd = (const void *)prefix;
++		if (prefix_len >= sizeof(*pd) && prefix_len == odhcp6c_entry_size(pd)) {
++			char iaid[9];
++			snprintf(iaid, sizeof(iaid), "%08x", ntohl(pd->iaid));
++			setenv("PD_IAID", iaid, 1);
++		}

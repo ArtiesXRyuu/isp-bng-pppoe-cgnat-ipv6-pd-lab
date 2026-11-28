@@ -44,9 +44,11 @@ RUN printf '%s  /tmp/accel-ppp.tar.gz\n' "${ACCEL_SHA256:?}" | sha256sum --check
 FROM build-tools AS odhcp-source
 ARG ODHCP_SHA256
 COPY odhcp6c.tar.gz /tmp/odhcp6c.tar.gz
+COPY odhcp6c-server-duid.patch /tmp/odhcp6c-server-duid.patch
 RUN printf '%s  /tmp/odhcp6c.tar.gz\n' "${ODHCP_SHA256:?}" | sha256sum --check - \
     && mkdir /src \
     && tar -xzf /tmp/odhcp6c.tar.gz -C /src --strip-components=1 \
+    && patch --batch --fuzz=0 -d /src -p1 < /tmp/odhcp6c-server-duid.patch \
     && cmake -S /src -B /build -DUSE_LIBUBOX=OFF -DCMAKE_INSTALL_PREFIX=/opt/odhcp6c \
     && cmake --build /build --parallel 2 \
     && cmake --install /build \
@@ -71,7 +73,8 @@ RUN --mount=type=secret,id=apt_ca,required=true \
 COPY --from=accel-source /opt/accel-ppp /opt/accel-ppp
 COPY pppoe/supervise /usr/local/lib/isp-pppoe/supervise
 RUN set -eu; \
-    for module in pppoe auth_chap_md5 auth_pap radius shaper ippool log_file; do \
+    for module in pppoe auth_chap_md5 auth_pap radius shaper ippool log_file \
+        ipv6pool ipv6_nd ipv6_dhcp; do \
       test -f "/opt/accel-ppp/lib/accel-ppp/lib$module.so"; \
     done; \
     for file in /opt/accel-ppp/sbin/accel-pppd /opt/accel-ppp/bin/accel-cmd \
@@ -89,6 +92,9 @@ RUN --mount=type=secret,id=apt_ca,required=true \
     | APT_CA=/run/secrets/apt_ca xargs -r /usr/local/sbin/isp-apt-snapshot
 COPY --from=odhcp-source /opt/odhcp6c/sbin/odhcp6c /usr/local/sbin/odhcp6c
 COPY pppoe/ /usr/local/lib/isp-pppoe/
+COPY ipv6/pd-event.sh /usr/local/lib/isp-ipv6/pd-event.sh
+COPY ipv6-python/ /usr/local/lib/isp-ipv6/automation/
+RUN command -v radvd && command -v dnsmasq && command -v python3
 RUN set -eu; \
     version="$(pppd --version 2>&1 | awk '/^pppd version / {print $3}')"; \
     test -n "$version"; \
@@ -130,6 +136,7 @@ RUN --mount=type=secret,id=apt_ca,required=true \
     printf '%s\n' "${ENDPOINT_PACKAGES:?}" \
     | APT_CA=/run/secrets/apt_ca xargs -r /usr/local/sbin/isp-apt-snapshot
 COPY internet_service.py /usr/local/lib/isp-cgnat/internet_service.py
+COPY ipv6_dns.py /usr/local/lib/isp-cgnat/ipv6_dns.py
 USER 65534:65534
 
 FROM base AS lifecycle

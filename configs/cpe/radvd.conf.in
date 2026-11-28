@@ -1,0 +1,20 @@
+interface $lan {
+    AdvSendAdvert on;
+    MinRtrAdvInterval 3;
+    MaxRtrAdvInterval 6;
+    AdvManagedFlag off;
+    AdvOtherConfigFlag off;
+    AdvDefaultLifetime $router;
+    prefix $prefix {
+        AdvOnLink on;
+        AdvAutonomous on;
+        AdvPreferredLifetime $preferred;
+        AdvValidLifetime $valid;
+        DecrementLifetimes on;
+        DeprecatePrefix off;
+    };
+    RDNSS $dns {
+        AdvRDNSSLifetime $rdnss;
+        FlushRDNSS on;
+    };
+};

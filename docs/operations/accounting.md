@@ -60,3 +60,32 @@ The Stage 06 [trace command](nat-trace.md) combines this contract with a
 versioned port map, reconciled evidence of the actual flow, and the
 recorded Class of the kernel forwarding grant. It checks for competing
 allocations over the timestamp uncertainty interval using the reporting role.
+
+## Stage 07 prefix accounting
+
+Migration 004 stores controller observations for IA_PD and the installed /56.
+Migration 005 adds the route observation timestamp, locks updates by generation
+UUID, and keeps independent, immutable coverage rows. The writer can execute
+the observe and retire functions. Reporting has read-only access through the
+lookup. Rows from migration 004 retain their history and start with no verified
+coverage.
+
+Observation of DHCPv6, route observation, activation, verification and
+retirement have separate timestamps. A coverage row describes a past interval
+whose original CPE and BNG grant was still present and timed when rechecked.
+A controller restart, an expired grant, a changed lease, a failed check or a
+detected wall-clock step leaves uncovered time. The system never projects an
+observation through a grant's future expiration.
+
+Lookup requires a deployment instance, a /56 and a UTC timestamp. The optional
+`--uncertainty` accepts whole seconds from 0 to 30 and defaults to one second
+in the CLI. The entire uncertainty window must lie inside one coverage segment
+and a complete accounting interval. A competing allocation anywhere in the
+window suppresses subscriber identity. Results retain the five outcomes in
+the IPv4 table above and have their own IPv6 lookup functions.
+
+The pinned Accel-PPP `radius/acct.c` adds Delegated-IPv6-Prefix to its
+Interim-Update packet once the session has an `ipv6_dp` allocation.
+Accounting-Start can precede DHCPv6. This source behavior does not establish
+that the lab received an attribute. The controller writes its own labeled
+evidence and correlates it with the exact NAS, Class, session, circuit and MAC.

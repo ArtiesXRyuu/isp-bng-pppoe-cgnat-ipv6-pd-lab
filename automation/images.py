@@ -43,14 +43,15 @@ def download(url, destination, expected):
         raise LabError(f"checksum mismatch: {url}")
 
 
-CGNAT_SOURCES = ("internet_service.py", "nat_events.py")
+CGNAT_SOURCES = ("internet_service.py", "nat_events.py", "ipv6_dns.py")
+PD_SOURCES = ("nat_events.py", "pd_client.py", "pd_parser.py", "ipam/prefix.py")
 
 
 def build_fingerprint():
     digest = hashlib.sha256()
     for path in sorted(p for p in (ROOT / "images").rglob("*") if p.is_file()) + [
         ROOT / "versions.lock",
-        *(ROOT / "automation" / name for name in CGNAT_SOURCES),
+        *(ROOT / "automation" / name for name in sorted(set(CGNAT_SOURCES + PD_SOURCES))),
     ]:
         digest.update(path.relative_to(ROOT).as_posix().encode() + b"\0")
         digest.update(hashlib.sha256(path.read_bytes()).digest())
@@ -167,6 +168,10 @@ def build(scan):
         shutil.copytree(ROOT / "images", context)
         for name in CGNAT_SOURCES:
             shutil.copyfile(ROOT / "automation" / name, context / name)
+        for name in PD_SOURCES:
+            destination = context / "ipv6-python" / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / "automation" / name, destination)
         for key, name in (("accel_ppp", "accel-ppp"), ("odhcp6c", "odhcp6c")):
             pin = stage[key]
             download(pin["archive"], context / f"{name}.tar.gz", pin["sha256"])

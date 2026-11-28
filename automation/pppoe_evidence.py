@@ -10,6 +10,7 @@ from ipaddress import IPv4Address, ip_interface
 from tempfile import TemporaryDirectory
 
 from automation.ipam.validate import load_inventory
+from automation.ipv6_evidence import ipv6
 from automation.l2_evidence import evidence_dir, packets, point_list, recording
 from automation.l2_frames import DISCOVERY, DOT1AD, DOT1Q, SESSION, describe
 from automation.lab_namespace import namespace_run
@@ -31,7 +32,15 @@ from automation.runtime import LabError
 from automation.topology import make_plan
 
 DISCOVERY_CODES = {0x09: "PADI", 0x07: "PADO", 0x19: "PADR", 0x65: "PADS", 0xA7: "PADT"}
-PPP_PROTOCOLS = {0xC021: "LCP", 0xC223: "CHAP", 0xC023: "PAP", 0x8021: "IPCP", 0x21: "IPv4"}
+PPP_PROTOCOLS = {
+    0xC021: "LCP",
+    0xC223: "CHAP",
+    0xC023: "PAP",
+    0x8021: "IPCP",
+    0x21: "IPv4",
+    0x8057: "IPv6CP",
+    0x57: "IPv6",
+}
 PPP_LINKTYPES = (1, 9, 12, 101, 113, 276)
 TEST_PORT = 49153
 
@@ -109,6 +118,9 @@ def configure_options(protocol, data):
         if protocol == "IPCP" and kind == 3:
             require(size == 6 and kind not in kinds, "invalid or duplicate IPCP address")
             result["address"] = str(IPv4Address(value))
+        if protocol == "IPv6CP" and kind == 1:
+            require(size == 10 and kind not in kinds, "invalid or duplicate IPv6CP IID")
+            result["interface_id"] = value.hex()
         kinds.add(kind)
     return result
 
@@ -127,12 +139,14 @@ def ppp(data):
     payload = data[width:]
     if protocol == "IPv4":
         return {**result, **ipv4(payload)}
+    if protocol == "IPv6":
+        return ipv6(payload)
     require(len(payload) >= 4, f"truncated {protocol} control header")
     code, identifier, size = struct.unpack_from("!BBH", payload)
     require(4 <= size <= len(payload), f"invalid {protocol} control length")
     body = payload[4:size]
     result.update(code=code, identifier=identifier)
-    if protocol in {"LCP", "IPCP"} and 1 <= code <= 4:
+    if protocol in {"LCP", "IPCP", "IPv6CP"} and 1 <= code <= 4:
         result.update(configure_options(protocol, body))
     if protocol == "CHAP" and code in {1, 2}:
         require(body and 0 < body[0] < len(body), "invalid CHAP value length")
@@ -153,6 +167,8 @@ def ppp(data):
 
 def normalize(medium, frame):
     if medium in (12, 101):
+        if frame and frame[0] >> 4 == 6:
+            return ipv6(frame)
         return {"protocol": "IPv4", **ipv4(frame)} if frame and frame[0] >> 4 == 4 else None
     if medium == 9:
         return ppp(frame) or None
@@ -162,12 +178,16 @@ def normalize(medium, frame):
         ethertype = frame[i : i + 2]
         if ethertype == b"\x08\x00":
             return {"protocol": "IPv4", **ipv4(frame[offset:])}
+        if ethertype == b"\x86\xdd":
+            return ipv6(frame[offset:])
         if ethertype == b"\x88\x0b":
             return ppp(frame[offset:]) or None
         return None
     vlans, ethertype, length = describe(frame)
     if ethertype == 0x0800:
         return {"protocol": "IPv4", **ipv4(frame[14 + len(vlans) * 4 :])}
+    if ethertype == 0x86DD:
+        return ipv6(frame[14 + len(vlans) * 4 :])
     if ethertype not in (DISCOVERY, SESSION):
         return None
     offset = 14 + len(vlans) * 4

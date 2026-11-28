@@ -7,18 +7,21 @@ from automation.runtime import LabError, run
 from automation.stage02 import ROOT
 
 INTERVAL = 5
+LOCK_WAIT = 2
 
 
-def unit(instance):
-    return f"isp-bng-cgnat-{instance}"
+def unit(instance, family="cgnat"):
+    if family not in {"cgnat", "ipv6"}:
+        raise ValueError("unknown reconciler family")
+    return f"isp-bng-{family}-{instance}"
 
 
-def start(profile, instance):
+def start(profile, instance, family="cgnat"):
     run(
         "systemd-run",
         "--quiet",
-        f"--unit={unit(instance)}",
-        f"--on-active={INTERVAL}s",
+        f"--unit={unit(instance, family)}",
+        f"--on-active={INTERVAL if family == 'cgnat' else 2}s",
         f"--on-unit-inactive={INTERVAL}s",
         "--timer-property=AccuracySec=1s",
         "--property=RuntimeMaxSec=25s",
@@ -27,7 +30,7 @@ def start(profile, instance):
         sys.executable,
         "-m",
         "automation.lifecycle",
-        "cgnat-cycle",
+        f"{family}-cycle",
         "--profile",
         profile,
         "--instance",
@@ -35,17 +38,17 @@ def start(profile, instance):
         "--apply",
         timeout=8,
     )
-    if not active(instance):
-        raise LabError("the owned CGNAT reconciliation timer did not start")
+    if not active(instance, family):
+        raise LabError("the owned reconciliation timer did not start")
 
 
-def active(instance):
+def active(instance, family="cgnat"):
     return (
         run(
             "systemctl",
             "is-active",
             "--quiet",
-            f"{unit(instance)}.timer",
+            f"{unit(instance, family)}.timer",
             check=False,
             timeout=4,
         ).returncode
@@ -53,8 +56,8 @@ def active(instance):
     )
 
 
-def stop(instance):
-    timer, service = (f"{unit(instance)}.{kind}" for kind in ("timer", "service"))
+def stop(instance, family="cgnat"):
+    timer, service = (f"{unit(instance, family)}.{kind}" for kind in ("timer", "service"))
     run("systemctl", "stop", timer, service, check=False, timeout=8)
     if any(
         run("systemctl", "is-active", "--quiet", name, check=False, timeout=4).returncode == 0
@@ -63,12 +66,13 @@ def stop(instance):
         raise LabError("owned CGNAT reconciliation unit did not stop")
 
 
-def cycle(path, expected_instance):
+def cycle(path, expected_instance, family="cgnat"):
     from automation.aaa import AAA
     from automation.lifecycle import (
         cgnat_context,
         docker,
         execute,
+        ipv6_context,
         lab_lock,
         load_state,
         owned_containers,
@@ -77,7 +81,7 @@ def cycle(path, expected_instance):
     from automation.pppoe import Fixture
 
     try:
-        with lab_lock():
+        with lab_lock(wait=LOCK_WAIT):
             if not path.is_dir():
                 return
             plan, info = load_state(path, path.name)
@@ -90,6 +94,12 @@ def cycle(path, expected_instance):
             rows = owned_containers(plan, expected_instance)
             require(set(rows) == set(plan["nodes"]), "reconciler topology is incomplete")
             aaa = AAA(path, path.name, expected_instance, rows, execute, docker)
+            if family == "ipv6":
+                ipv6 = ipv6_context(path, plan, info, rows, aaa)
+                fixture = Fixture(path, path.name, rows, execute, docker, aaa=aaa)
+                fixture.state()
+                ipv6.sync(fixture)
+                return
             cgnat = cgnat_context(path, plan, info, rows, aaa).configured()
             fixture = Fixture(path, path.name, rows, execute, docker, aaa=aaa, cgnat=cgnat)
             fixture.state()
@@ -97,7 +107,8 @@ def cycle(path, expected_instance):
             cgnat.sync(fixture)
     except LabError as exc:
         if isinstance(exc.__cause__, BlockingIOError):
-            return  # Another owned lifecycle operation is in progress. Leases still expire.
+            print(f"{family} reconciliation deferred by the shared lab lock", file=sys.stderr)
+            return  # Kernel lease deadlines remain unchanged.
         raise
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
-        raise LabError("CGNAT reconciliation failed; unrenewed leases will expire") from exc
+        raise LabError(f"{family} reconciliation failed; unrenewed leases expire") from exc

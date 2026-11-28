@@ -61,6 +61,11 @@ jobs:
           make check-cgnat check-ipv4-routes PYTHON=python
           make cgnat-config PROFILE=smoke PYTHON=python
           make cgnat-config PROFILE=full PYTHON=python
+      - name: Verify IPv6 PD policy and native routes
+        run: |
+          make check-ipv6 check-ipv6-routes PYTHON=python
+          make ipv6-config PROFILE=smoke PYTHON=python
+          make ipv6-config PROFILE=full PYTHON=python
 
   userspace-postgresql:
     runs-on: ubuntu-24.04

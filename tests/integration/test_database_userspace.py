@@ -291,3 +291,138 @@ def test_forward_upgrade_preserves_historical_accounting(sql):
     assert (
         sql(f"SELECT radius_admit({principal}, 'd00d');", role="isp_radius", allow_failed=True) != 0
     )
+
+
+def test_prefix_evidence_is_distinct_from_accounting_start(sql):
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime, timedelta
+    from types import SimpleNamespace
+
+    from automation.ipv6_accounting import lookup, observe, retire
+
+    sql(migration_sql(migrations()), role="isp_owner")
+    plan = aaa_plan("smoke", load_inventory())
+    sql(seed_sql(plan), role="isp_owner")
+    user, nas, nas_ip, terminal, station, address, _ = plan["circuits"][0]
+    context = f"'{user}','{nas_ip}','{nas}','{nas_ip}','{terminal}','{station}'"
+    policy = sql(f"SELECT version || ':' || rate FROM radius_policy({context});")
+    sid = "dd0110"
+    token = sql(f"SELECT radius_admit_checked({context},'{sid}','{policy}');").split(":")[0]
+    started = sql("SELECT date_trunc('second', clock_timestamp() - interval '30 seconds');")
+    start = datetime.fromisoformat(started).timestamp()
+    sql(f"UPDATE radius_admissions SET accepted_at = '{started}' WHERE token = '{token}';")
+    acct = f"'{token}','{user}','{nas_ip}','{nas}','{terminal}','{station}','{sid}','{address}'"
+    assert (
+        sql(
+            f"SELECT radius_account('Start',{acct},'{started}',0,0,0,'','ppp1');",
+            role="isp_radius",
+        )
+        == "1"
+    )
+    db = SimpleNamespace(psql=lambda statement, role: sql(statement, role=role))
+    scope, deployment = "a" * 32, "b" * 32
+    row = {
+        "lease_id": "c" * 32,
+        "subscriber": user,
+        "class": token,
+        "node": "bng-01",
+        "sid": sid,
+        "terminal": terminal,
+        "station": station,
+        "prefix": "2001:db8:1000::/56",
+        "duid": "0004" + "d" * 32,
+        "server": "0003001b0000000000000001",
+        "ifindex": 8,
+        "iaid": 1,
+        "group": 0x40000001,
+    }
+    timing = {
+        "observed": start + 5,
+        "activated": start + 8,
+        "route": start + 7,
+        "confirmed": start + 15,
+        "preferred": start + 120,
+        "valid": start + 240,
+    }
+
+    def result(seconds, uncertainty=0):
+        instant = datetime.fromisoformat(started)
+        return lookup(db, scope, row["prefix"], instant + timedelta(seconds=seconds), uncertainty)
+
+    first = {**timing, "confirmed": timing["activated"]}
+    proof = {
+        "segment": "e" * 32,
+        "starts_at": start + 8,
+        "stops_at": start + 15,
+        "grant_until": start + 24,
+    }
+
+    assert result(10)["result"] == "no-match"
+    assert not observe(db, scope, deployment, {**row, "class": "wrong"}, timing)
+    assert observe(db, scope, deployment, row, first)
+    with ThreadPoolExecutor(max_workers=2) as tasks:
+        duplicate = tasks.map(
+            lambda _: observe(db, scope, deployment, row, timing, proof), range(2)
+        )
+        assert list(duplicate) == [True, True]
+    assert sql("SELECT count(*) FROM ipv6_pd_coverage;") == "1"
+    assert not observe(db, scope, deployment, row, first)
+    for change in (
+        {"prefix": "2001:db8:1000:100::/56"},
+        {"class": "different"},
+        {"subscriber": "SUB-002"},
+        {"sid": "dd0111"},
+    ):
+        assert not observe(
+            db, scope, deployment, {**row, **change}, {**timing, "confirmed": start + 16}
+        )
+    for change in (
+        {"prefix": "2001:db8:1000:8000::/56"},
+        {"duid": None},
+    ):
+        bad = {**row, **change, "lease_id": "f" * 32}
+        invalid = SimpleNamespace(
+            psql=lambda statement, role: sql(statement, role=role, allow_failed=True)
+        )
+        assert not observe(invalid, scope, deployment, bad, timing)
+    invalid = SimpleNamespace(
+        psql=lambda statement, role: sql(statement, role=role, allow_failed=True)
+    )
+    assert not observe(
+        invalid, scope, deployment, {**row, "lease_id": "f" * 32}, {**timing, "route": start + 4}
+    )
+    assert sql("UPDATE ipv6_pd_evidence SET iaid=1;", role="isp_provision", allow_failed=True) != 0
+    assert sql("SELECT observe_ipv6_pd('{}');", role="isp_report", allow_failed=True) != 0
+
+    # A fresh observation after a lapse cannot bridge the previous grant timeout.
+    assert observe(db, scope, deployment, row, {**timing, "confirmed": start + 24})
+    assert result(20)["result"] == "incomplete-interval"
+    assert observe(db, scope, deployment, {**row, "lease_id": "f" * 32}, timing)
+    assert result(10)["result"] == "conflicting-allocation"
+    retire(db, "f" * 32, start + 6)
+
+    assert result(6)["result"] == "incomplete-interval"
+    assert result(8)["result"] == "incomplete-interval"
+    assert (
+        sql(
+            f"SELECT radius_account('Stop',{acct},'{started}'::timestamptz "
+            "+ interval '25 seconds',25,20,30,'User-Request','ppp1');",
+            role="isp_radius",
+        )
+        == "1"
+    )
+    assert result(7)["result"] == "incomplete-interval"
+    assert result(8) == {
+        "result": "unique-verified-match",
+        "username": user,
+        "class": token,
+        "candidates": 1,
+    }
+    assert result(9, 1)["result"] == "unique-verified-match"
+    assert result(14, 1)["result"] == "incomplete-interval"
+    assert result(15)["result"] == "incomplete-interval"
+    assert sql("SELECT * FROM ipv6_pd_evidence;", role="isp_report", allow_failed=True) != 0
+    retire(db, row["lease_id"], start + 12)
+    assert not observe(db, scope, deployment, row, {**timing, "confirmed": start + 27})
+    assert result(11)["result"] == "unique-verified-match"
+    assert result(12)["result"] == "no-match"
