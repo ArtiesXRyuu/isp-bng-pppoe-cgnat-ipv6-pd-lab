@@ -10,7 +10,7 @@
 | 06 | Implement deterministic IPv4 CGNAT, port maps, and return routing | Code implemented. Live validation BLOCKED. |
 | 07 | Implement IPv6CP, DHCPv6-PD, routed delegations, and subscriber LAN advertisements | Implemented. Live validation BLOCKED. |
 | 08 | Routing, BGP, and QoS, including FRRouting eBGP and rate-policy verification | Code implemented. Live validation BLOCKED. |
-| 09 | Security and resilience, including policy enforcement and controlled recovery | NOT RUN |
+| 09 | Security and resilience, including policy enforcement and controlled recovery | Code implemented. Live validation BLOCKED. |
 | 10 | Monitoring and logging, including metrics, dashboards, and protocol captures | NOT RUN |
 | 11 | Automated validation and CI/CD, including smoke, full, and opt-in scale scenarios | NOT RUN |
 | 12 | Release and deployment, including repeatable builds, release evidence, and operational documentation | NOT RUN |
@@ -38,3 +38,8 @@ Stage 08 implementation and runtime evidence are tracked independently.
 The next stage depends on runnable Stage 08 package and kernel gates
 and on live R01–R05 evidence. The MPLS handoff remains a separate future
 design. [Progress](status.md) · [MPLS ADR](adr/0009-future-mpls-handoff.md)
+
+Stage 10 depends on signed target packages, pinned images, image-specific
+vulnerability/SBOM and privilege evidence, and isolated Stage 09 S01–S05
+acceptance. Stage 08 R01–R05 and the subscriber-path capacity gate remain
+outstanding where live infrastructure has not been verified.

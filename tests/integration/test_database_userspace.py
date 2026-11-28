@@ -465,3 +465,83 @@ def test_benchmark_intent_survives_process_loss_and_respects_concurrent_policy(s
     assert (
         sql("SELECT * FROM benchmark_plan_operations;", role="isp_report", allow_failed=True) != 0
     )
+
+
+def test_resilience_concurrent_admission_and_retired_class(sql):
+    from concurrent.futures import ThreadPoolExecutor
+    from uuid import uuid4
+
+    book = aaa_plan("full", load_inventory())
+    sql(migration_sql(migrations()), role="isp_owner")
+    sql(seed_sql(book), role="isp_owner")
+    sub, primary, primary_ip, terminal, station, first, _ = book["circuits"][0]
+    _, secondary, secondary_ip, *_ = book["circuits"][3]
+    sql(
+        "INSERT INTO nas_circuits VALUES "
+        f"('{secondary}','{secondary_ip}','{terminal}','{station}','100.64.0.138','100.64.0.247');",
+        role="isp_owner",
+    )
+    old = f"'{sub}','{primary_ip}','{primary}','{primary_ip}','{terminal}','{station}'"
+    new = f"'{sub}','{secondary_ip}','{secondary}','{secondary_ip}','{terminal}','{station}'"
+
+    def policy(principal):
+        return sql(
+            f"SELECT version || ':' || rate FROM radius_policy({principal});", role="isp_radius"
+        )
+
+    def admit(principal, sid, snapshot):
+        return sql(
+            f"SELECT radius_admit_checked({principal},'{sid}','{snapshot}');", role="isp_radius"
+        )
+
+    allow = policy(old)
+    assert allow and not policy(new)
+    previous = admit(old, "0a", allow).split(":")[0]
+
+    instance, operation, fence, transferred = (str(uuid4()) for _ in range(4))
+
+    def statement(phase, prior, epoch, nas, subjects=f"ARRAY['{sub}']"):
+        previous_epoch = f"'{prior}'" if prior else "NULL"
+        return (
+            f"SELECT resilience_transition('{instance}','{operation}','{phase}',{previous_epoch},"
+            f"'{epoch}','{nas}',{subjects});"
+        )
+
+    assert sql(statement("open", fence, fence, secondary), role="isp_owner", allow_failed=True)
+    assert sql(
+        statement("fence", None, fence, primary, "ARRAY['SUB-001','SUB-999']"),
+        role="isp_owner",
+        allow_failed=True,
+    )
+    assert policy(old) == allow
+    assert sql(statement("fence", None, fence, primary), role="isp_radius", allow_failed=True)
+    with ThreadPoolExecutor(2) as pool:
+        left = pool.submit(sql, statement("fence", None, fence, primary), role="isp_owner")
+        right = pool.submit(sql, statement("fence", None, fence, primary), role="isp_owner")
+        assert left.result() == right.result() == "1"
+    assert not policy(old) and not policy(new)
+    assert not admit(old, "0b", allow)
+    assert sql(statement("transfer", fence, transferred, secondary), role="isp_owner") == "1"
+    assert not policy(new)
+    assert sql(statement("open", transferred, transferred, secondary), role="isp_owner") == "1"
+    assert not policy(old)
+    new_policy = policy(new)
+    assert new_policy and new_policy != allow
+    with ThreadPoolExecutor(3) as pool:
+        requests = [(old, "0c", allow), (new, "0d", new_policy), (new, "0e", new_policy)]
+        results = list(pool.map(lambda args: admit(*args), requests))
+    assert not results[0]
+    assert sum(bool(result) for result in results[1:]) == 1
+    current = next(result.split(":")[0] for result in results if result)
+    assert current != previous
+    assert (
+        sql(
+            f"SELECT radius_account('Start','{previous}','{sub}','{primary_ip}','{primary}',"
+            f"'{terminal}','{station}','0a','{first}',clock_timestamp(),0,0,0,'','ppp0');",
+            role="isp_radius",
+        )
+        == "0"
+    )
+    assert sql("SELECT count(*) FROM radacct;") == "0"
+    assert sql("SELECT count(*) FROM resilience_transitions;") == "3"
+    assert sql("SELECT count(*) FROM radius_admissions WHERE owner_epoch IS NOT NULL;") == "1"

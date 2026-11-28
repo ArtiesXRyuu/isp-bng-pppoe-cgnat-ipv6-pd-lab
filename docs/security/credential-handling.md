@@ -28,3 +28,13 @@ the operation result. The previous subscriber credential is never stored
 for retry. The signed readiness request uses no subscriber secret.
 Authenticate-Only diagnostics are separate from admission and create
 no persistent diagnostic or accounting row.
+
+## Stage 09 journals and service evidence
+
+Keep runtime config files at 0600 and their private directories at 0700.
+The controller supplies private ACL and NAS material over stdin and stores
+only owned instance, circuit, Class and allocation identifiers in its
+recovery journal. Do not publish diagnostic captures or raw PPP/RADIUS
+traffic. The synthetic CHAP credential limitation remains. The repository
+does not claim encrypted RADIUS transport or DAE Message-Authenticator
+support from the pinned NAS.

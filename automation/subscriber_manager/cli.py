@@ -280,6 +280,11 @@ def main():
             if args.action not in MUTATIONS:
                 print(json.dumps(listing(aaa.db, args.action, args.username), indent=2))
                 return 0
+            from automation.resilience import load_record
+
+            ownership = load_record(path)
+            if ownership and ownership["stage"] != "RECOVERED":
+                raise LabError("resilience recovery is pending")
             actor = actor_name()
             if args.action in BENCHMARK_ACTIONS:
                 fence_qos_change(path, plan, info, rows, aaa, args.username)

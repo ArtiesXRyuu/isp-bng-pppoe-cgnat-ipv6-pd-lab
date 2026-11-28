@@ -47,7 +47,9 @@ def open_grant(fixture, username, aaa, mapping):
         return None
     address = str(IPv4Address(target["address"]))
     block = mapping.forward(address, "tcp")
-    require(block and block.bng == target["node"], "live address is outside the home CGN pool")
+    require(
+        block and block.bng == target["node"], "live address is outside the active NAS CGN pool"
+    )
     require(re.fullmatch(r"ppp[0-9]+", target["interface"]), "unexpected BNG PPP interface")
     links = json.loads(
         fixture.exec(

@@ -194,3 +194,12 @@ generation and installed tc state. Throughput and capacity tests are
 explicitly opt-in. See the [BGP runbook](docs/operations/bgp.md),
 [QoS runbook](docs/operations/qos.md), and
 [throughput runbook](docs/operations/throughput.md).
+
+### Stage 09 security and reconnect recovery
+
+`make check-security check-session-policy check-resilience check-supply-chain`
+validates the security policy and recovery code offline. New deployments
+install management-plane restrictions within owned namespaces. The full
+profile supports an explicit BNG-01 circuit transfer to BNG-02 and controlled
+failback. See [security architecture](docs/architecture/security-resilience.md)
+and [the recovery runbook](docs/operations/recovery.md).

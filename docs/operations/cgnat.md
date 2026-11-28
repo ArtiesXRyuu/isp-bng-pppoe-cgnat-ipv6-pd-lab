@@ -56,3 +56,10 @@ AAA preflight. Configuration verifies ownership, current image IDs, routes,
 namespace clocks, nftables syntax and collector/service readiness before
 enabling IPv4 forwarding in provider namespaces. Destroy removes owned
 runtime resources and preserves the database and NAT evidence directories.
+
+## BNG ownership transfer
+
+The recovery controller removes old BNG and CGN grants with the existing
+scoped IPv4 cleanup and preserves the 120-second reuse quarantine. A
+replacement session uses the active NAS's original map. The old conntrack
+mark and NAT state remain tied to the old generation.

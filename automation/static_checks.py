@@ -68,7 +68,7 @@ def main():
             + sorted((ROOT / "images/pppoe").iterdir())
             + sorted((ROOT / "images/ipv6").glob("*.sh")),
             "hadolint": ["images/Dockerfile"],
-            "actionlint": [".github/workflows/ci.yml"],
+            "actionlint": sorted((ROOT / ".github/workflows").glob("*.yml")),
         }
         for command_name, arguments in checks.items():
             command(directory / command_name, *arguments, cwd=ROOT, env=env, capture=False)

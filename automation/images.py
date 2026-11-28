@@ -92,52 +92,82 @@ def verified_trivy(pin, work):
 
 
 def scan_image(scanner, family, image_id):
+    from automation.nat_events import atomic_json
+    from automation.security_gate import (
+        checksum,
+        database_metadata,
+        exception_policy,
+        findings,
+        sbom_components,
+    )
+
     binary, version = scanner
     scan_dir = GENERATED / "security"
-    scan_dir.mkdir(exist_ok=True)
+    scan_dir.mkdir(mode=0o700, exist_ok=True)
     metadata = scan_dir / f"{family}.scan.json"
-    critical = scan_dir / f"{family}.critical.json"
+    report = scan_dir / f"{family}.trivy.json"
     sbom = scan_dir / f"{family}.cdx.json"
-    critical.unlink(missing_ok=True)
+    report.unlink(missing_ok=True)
     sbom.unlink(missing_ok=True)
     record = {"scanner": version, "date": utcnow(), "image_id": image_id, "status": "IN PROGRESS"}
-    metadata.write_text(json.dumps(record), encoding="utf-8")
-    common = (binary, "image", "--image-src", "docker")
+    atomic_json(metadata, record)
     try:
-        run(
-            *common,
-            "--format",
-            "cyclonedx",
-            "--output",
-            sbom,
-            image_id,
-            env=local_docker_env(),
-            timeout=900,
-        )
-        run(
-            *common,
-            "--scanners",
-            "vuln",
-            "--severity",
-            "CRITICAL",
-            "--exit-code",
-            "1",
-            "--format",
-            "json",
-            "--output",
-            critical,
-            image_id,
-            env=local_docker_env(),
-            timeout=900,
-        )
-        record["status"] = "PASS (critical vulnerability gate)"
-    except (LabError, OSError, TimeoutError, subprocess.SubprocessError) as exc:
+        pinned = load_lock()["stage02"]["trivy"]["version"]
+        with TemporaryDirectory(dir=scan_dir) as temporary:
+            scan = Path(temporary) / "trivy.json"
+            bom = Path(temporary) / "bom.json"
+            cache = Path(temporary) / "cache"
+            run(
+                binary,
+                "image",
+                "--cache-dir",
+                cache,
+                "--image-src",
+                "docker",
+                "--scanners",
+                "vuln",
+                "--list-all-pkgs",
+                "--format",
+                "json",
+                "--exit-code",
+                "0",
+                "--output",
+                scan,
+                image_id,
+                env=local_docker_env(),
+                timeout=900,
+            )
+            raw = json.loads(scan.read_text())
+            record["findings"] = findings(raw, image_id, exception_policy())
+            version_info = run(binary, "version", "--cache-dir", cache, "--format", "json")
+            record["version_info"] = json.loads(version_info.stdout)
+            database_metadata(record["version_info"], pinned)
+            run(
+                binary,
+                "convert",
+                "--format",
+                "cyclonedx",
+                "--output",
+                bom,
+                scan,
+                env=local_docker_env(),
+                timeout=120,
+            )
+            sbom_components(json.loads(bom.read_text()), image_id)
+            atomic_json(report, raw)
+            atomic_json(sbom, json.loads(bom.read_text()))
+            record["report"] = {"file": report.name, "sha256": checksum(report)}
+            record["sbom"] = {"file": sbom.name, "sha256": checksum(sbom)}
+        if any(item["blocks"] for item in record["findings"]):
+            raise LabError("unexcepted CRITICAL image vulnerability")
+        record["status"] = "PASS"
+    except (LabError, OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         record["status"] = "FAIL"
         record["error"] = str(exc)
         raise LabError(f"{family}: Trivy failed or found critical vulnerabilities: {exc}") from exc
     finally:
-        metadata.write_text(json.dumps(record), encoding="utf-8")
-    return record["status"]
+        atomic_json(metadata, record)
+    return record
 
 
 def build(scan):
@@ -159,7 +189,13 @@ def build(scan):
     args = [arg for key, value in options.items() for arg in ("--build-arg", f"{key}={value}")]
     GENERATED.mkdir(exist_ok=True)
     fingerprint = build_fingerprint()
-    images = {}
+    images, scans, failed = {}, {}, []
+    from automation.nat_events import atomic_json
+    from automation.security_gate import checksum
+
+    evidence = GENERATED / "security"
+    evidence.mkdir(mode=0o700, exist_ok=True)
+    (evidence / "release-manifest.json").unlink(missing_ok=True)
     with TemporaryDirectory() as directory:
         work = Path(directory)
         scanner = verified_trivy(stage["trivy"], work / "scanner") if scan else None
@@ -177,10 +213,13 @@ def build(scan):
             download(pin["archive"], context / f"{name}.tar.gz", pin["sha256"])
         for family in FAMILIES:
             tag = image_name(family)
+            build_metadata = work / f"{family}.provenance.json"
             docker(
                 "buildx",
                 "build",
                 "--load",
+                "--metadata-file",
+                build_metadata,
                 "--platform",
                 "linux/amd64",
                 "--target",
@@ -199,9 +238,19 @@ def build(scan):
             meta = image_metadata(tag)
             if meta["platform"] != "linux/amd64" or meta["user"] != "65534:65534":
                 raise LabError(f"unexpected runtime platform or user for {tag}")
+            stored = evidence / build_metadata.name
+            atomic_json(stored, json.loads(build_metadata.read_text()))
+            meta["provenance"] = {"file": stored.name, "sha256": checksum(stored)}
             meta["scan"] = "NOT RUN"
             if scanner:
-                meta["scan"] = scan_image(scanner, family, meta["id"])
+                image_id = meta["id"]
+                if image_id not in scans:
+                    try:
+                        scans[image_id] = scan_image(scanner, family, image_id)
+                    except LabError:
+                        scans[image_id] = json.loads((evidence / f"{family}.scan.json").read_text())
+                        failed.append(family)
+                meta["scan"] = scans[image_id]
             images[tag] = meta
     if build_fingerprint() != fingerprint:
         raise LabError("build inputs changed during build")
@@ -211,12 +260,13 @@ def build(scan):
         "source_pins": {
             key: stage[key] for key in ("ubuntu_image", "apt_snapshot", "accel_ppp", "odhcp6c")
         },
+        "package_plans": options,
         "images": images,
     }
-    temporary = METADATA.with_suffix(".tmp")
-    temporary.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
-    temporary.replace(METADATA)
+    atomic_json(METADATA, record)
     print(f"Built {len(images)} image families; metadata: {METADATA}")
+    if failed:
+        raise LabError(f"security scans failed for: {', '.join(failed)}")
 
 
 def verify_images(plan):

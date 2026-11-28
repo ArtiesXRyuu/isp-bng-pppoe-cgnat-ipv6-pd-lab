@@ -102,7 +102,7 @@ def bng_config(
     return template(
         "bng/accel-ppp.conf.in",
         auth_module="auth_pap" if pap else "auth_chap_md5",
-        limit=len(bng["interfaces"]),
+        limit=bng.get("session_limit", max(1, len(bng["interfaces"]))),
         ac=bng["ac"],
         service=SERVICE,
         peer=bng["peer"],

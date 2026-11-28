@@ -1,0 +1,3 @@
+# Each exception requires an exact image ID, package, version and CVE,
+# an independent approver, linked review, controls and an expiry.
+exceptions: []

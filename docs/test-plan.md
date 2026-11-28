@@ -186,3 +186,23 @@ localhost tests do not satisfy the capture requirements.
 
 Userspace parser or loopback results are separate from R01–R05. The
 integration and performance commands require explicit opt-in.
+
+## Stage 09 security and resilience
+
+The static suites cover firewall tuples, existing source and return selectors,
+grant and ownership state, least privilege readback parsing, and the release
+gate. Opt-in PostgreSQL and FreeRADIUS suites validate ownership races and
+authenticated NAS authorization. These are separate from S01–S05 live evidence.
+
+| Case | Acceptance evidence |
+| --- | --- |
+| S01 | Owned subscriber isolation and service drop counters, together with wire evidence of forbidden delivery |
+| S02 | Positive dual-stack traffic, scope-bound accounting and tc, IPv6 ND, SLAAC, PD and PMTU |
+| S03 | Verified BNG-01 worker closure, BNG-02 reconnect, new Class/pools and correlated HTTP timing |
+| S04 | Explicit failback, exclusive ownership, retired-state cleanup and suspended-subscriber exclusion |
+| S05 | Per-image Trivy and SBOM, provenance, secret scanning, pinned workflows and actual runtime privileges |
+
+Use `make integration-security PROFILE=smoke APPLY=1`, the full equivalent,
+and `make integration-resilience PROFILE=full APPLY=1` on the isolated runtime.
+An individual fixture exercises its specified scenario. The full acceptance
+checklist also needs evidence across the documented threat boundaries.

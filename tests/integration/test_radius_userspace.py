@@ -20,19 +20,21 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path):
+@pytest.mark.parametrize("profile", ["smoke", "full"])
+def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path, profile):
     with pg_cluster(tcp=True) as pg:
         sql = pg.sql
         inventory = load_inventory()
-        plan = aaa_plan("smoke", inventory)
+        plan = aaa_plan(profile, inventory)
         sql(migration_sql(migrations()), role="isp_owner")
         sql(seed_sql(plan), role="isp_owner")
         sql("UPDATE nas_circuits SET nas_address='127.0.0.25' WHERE nas_identifier='isp-bng-01';")
+        sql("UPDATE nas_circuits SET nas_address='127.0.0.26' WHERE nas_identifier='isp-bng-02';")
 
         conf = tmp_path / "radius"
         conf.mkdir(mode=0o700)
         key, bad_key = conf / "nas.key", conf / "wrong.key"
-        nas_key = private_key()
+        nas_key, standby_key = private_key(), private_key()
         with (
             socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as auth_listener,
             socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as acct_listener,
@@ -42,16 +44,17 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path):
             auth_port = auth_listener.getsockname()[1]
             acct_port = acct_listener.getsockname()[1]
         files = render(
-            "smoke",
+            profile,
             inventory,
             directory=str(conf),
-            secrets={"sql": pg.radius_key, "bng-01": nas_key},
+            secrets={"sql": pg.radius_key, "bng-01": nas_key, "bng-02": standby_key},
         )
         for name, content in files.items():
             if name == "pg_hba.conf":
                 continue
             for source, destination in (
                 ("10.255.0.25", "127.0.0.25"),
+                ("10.255.0.26", "127.0.0.26"),
                 ("10.255.0.30", "127.0.0.1"),
                 ("10.255.0.31", "127.0.0.1"),
                 ("port = 5432", f"port = {pg.port}"),
@@ -63,7 +66,8 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path):
                 content = content.replace("libdir = /usr/lib/freeradius", f"libdir = {libdir}")
             (conf / name).write_text(content)
             (conf / name).chmod(0o600)
-        for path, value in ((key, nas_key), (bad_key, private_key())):
+        secondary_key = conf / "standby.key"
+        for path, value in ((key, nas_key), (bad_key, private_key()), (secondary_key, standby_key)):
             path.write_text(value + "\n")
             path.chmod(0o600)
 
@@ -215,6 +219,43 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path):
 
             sql("UPDATE subscribers SET status = 'active' WHERE username='SUB-001';")
             assert "Access-Accept" in send({**auth, "Acct-Session-Id": "a123abce"})[1]
+            if profile == "full":
+                from uuid import uuid4
+
+                standby = {
+                    "NAS-Identifier": "isp-bng-02",
+                    "NAS-IP-Address": "127.0.0.26",
+                    "Packet-Src-IP-Address": "127.0.0.26",
+                }
+                active_request = {**auth, **standby, "Acct-Session-Id": "b123abcd"}
+                assert "Access-Reject" in send(active_request, secret_file=secondary_key)[1]
+                sql(
+                    "INSERT INTO nas_circuits VALUES "
+                    f"('isp-bng-02','127.0.0.26','{terminal}','{station}',"
+                    "'100.64.0.138','100.64.0.247');"
+                )
+                instance, operation, fence, epoch = (str(uuid4()) for _ in range(4))
+                for stage, previous, current, nas in (
+                    ("fence", "NULL", fence, "isp-bng-01"),
+                    ("transfer", f"'{fence}'", epoch, "isp-bng-02"),
+                    ("open", f"'{epoch}'", epoch, "isp-bng-02"),
+                ):
+                    sql(
+                        f"SELECT resilience_transition('{instance}','{operation}','{stage}',"
+                        f"{previous},'{current}','{nas}',ARRAY['SUB-001']);"
+                    )
+                assert "Access-Accept" in send(active_request, secret_file=secondary_key)[1]
+                assert "Access-Reject" in send({**auth, "Acct-Session-Id": "a123abd0"})[1]
+                suspended = next(row for row in plan["circuits"] if row[0] == "SUB-006")
+                secret = sql("SELECT value FROM radcheck WHERE username='SUB-006';")
+                request = {
+                    **active_request,
+                    "User-Name": "SUB-006",
+                    "Called-Station-Id": suspended[3],
+                    "Calling-Station-Id": suspended[4],
+                    "CHAP-Password": f'"{secret}"',
+                }
+                assert "Access-Reject" in send(request, secret_file=secondary_key)[1]
             pg.stop()
             assert 'Reply-Message = "isp-aaa-ready"' not in send(probe)[1]
             assert "Access-Accept" not in send({**auth, "Acct-Session-Id": "a123abcf"})[1]

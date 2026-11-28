@@ -231,7 +231,7 @@ def address_pair(records):
 def checked_session(entry, book, bng, cpe_pair, bng_pair, mtu):
     username = entry["username"]
     info = book["bngs"][bng]
-    require(username in info["interfaces"], "session appears on the wrong home BNG")
+    require(username in info["interfaces"], "session appears on the wrong active BNG")
     require(entry["inbound-if"] == info["interfaces"][username], "unexpected VLAN listener")
     require(
         entry["calling-sid"].lower() == book["subscribers"][username]["mac"], "unexpected CPE MAC"
@@ -271,7 +271,9 @@ class Fixture:
         self.simulation = cgnat.plan["simulation"] if cgnat else None
         self.services = cgnat.plan["services"] if cgnat else None
         self.docker = docker
-        self.book = pppoe_plan(profile, load_inventory(path / "inventory.json"))
+        from automation.resilience import apply_owners
+
+        self.book = apply_owners(path, pppoe_plan(profile, load_inventory(path / "inventory.json")))
         self.meta = path / "pppoe.json"
         self.ipv6 = None
         if (path / "ipv6.json").exists():
@@ -370,6 +372,8 @@ class Fixture:
         try:
             pd_rules = {}
             for bng, info in self.book["bngs"].items():
+                if self.book["profile"] == "full" and (self.path / "security.json").is_file():
+                    info = {**info, "session_limit": len(self.book["subscribers"])}
                 self.exec(bng, "install", "-d", "-m", "0700", RUN_DIR)
                 radius_key, dae_key = self.aaa.bng_material(bng)
                 private_file(
@@ -471,35 +475,50 @@ class Fixture:
             raise
 
     def listeners_ready(self, bng):
+        wanted = set(self.book["bngs"][bng]["interfaces"].values())
+        if not wanted and not self.started(bng):
+            return True
         try:
             found = listen_interfaces(self.cmd(bng, "pppoe", "interface", "show"))
         except LabError:
             return False
-        wanted = set(self.book["bngs"][bng]["interfaces"].values())
         require(not found - wanted, f"{bng}: unexpected PPPoE listener")
         return found == wanted and self.started(bng)
 
     def refresh_credential(self, sub):
+        from automation.resilience import active_owner
+
         meta = self.state()
         circuit = self.book["subscribers"][sub]
         password = self.aaa.db.credential(sub)
         path = "/etc/ppp/pap-secrets" if meta["pap"] else SECRET_PATH
-        ac = self.book["bngs"][circuit["home"]]["ac"]
+        ac = self.book["bngs"][active_owner(circuit)]["ac"]
         private_file(self.execute, self.rows[circuit["cpe"]], path, f"{sub} {ac} {password} *\\n")
 
     def connect(self, sub, *, once=False, service=SERVICE, user=None, expected=True, refresh=True):
+        from automation.resilience import active_owner
+
         meta = self.state()
         circuit = self.book["subscribers"][sub]
+        require(not circuit.get("admission_blocked"), "circuit admission is fenced")
+        bng = self.book["bngs"][active_owner(circuit)]
         node = circuit["cpe"]
         require(not self.started(node), f"{sub}: pppd is already running")
         self.stop(node)
         if refresh:
             self.refresh_credential(sub)
+        if "active_owner" in circuit:
+            values = [circuit["host_ip"], bng["peer"], bng["start"], bng["end"]]
+            if self.simulation:
+                values.append(self.simulation)
+            private_file(
+                self.execute, self.rows[node], f"{RUN_DIR}/network", " ".join(values) + "\n"
+            )
         token = secrets.token_hex(12)
         private_file(self.execute, self.rows[node], f"{RUN_DIR}/generation", token + "\n")
         config = cpe_config(
             circuit,
-            self.book["bngs"][circuit["home"]],
+            bng,
             token,
             pap=meta["pap"],
             ipv6=bool(self.ipv6),
@@ -522,6 +541,8 @@ class Fixture:
         self.state()
         sessions = []
         for name in self.book["bngs"] if bngs is None else bngs:
+            if not self.book["bngs"][name]["interfaces"] and not self.started(name):
+                continue
             require(
                 self.listeners_ready(name), f"{name}: PPPoE daemon or exact listeners unavailable"
             )
@@ -617,6 +638,8 @@ class Fixture:
         )
 
     def disconnect(self, sub):
+        from automation.resilience import active_owner
+
         revoke_error = None
         if self.cgnat:
             try:
@@ -635,12 +658,11 @@ class Fixture:
         self.exec(node, HELPER, "expect-down")
         self.stop(node)
         poll(lambda: self.disconnected(sub), f"{sub} route and NAT cleanup")
-        if self.started(circuit["home"]):
+        owner = active_owner(circuit)
+        if self.started(owner):
 
             def gone():
-                records = parse_sessions(
-                    self.cmd(circuit["home"], "show", "sessions", ",".join(COLUMNS))
-                )
+                records = parse_sessions(self.cmd(owner, "show", "sessions", ",".join(COLUMNS)))
                 return all(row["username"] != sub for row in records)
 
             poll(gone, f"{sub} BNG termination")

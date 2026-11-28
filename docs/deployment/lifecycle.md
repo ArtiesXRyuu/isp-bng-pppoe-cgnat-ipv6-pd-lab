@@ -131,3 +131,12 @@ transit RIB/FIB verification. The existing instance record scopes both
 the BGP refresh timer and the measurement reservation. Destroy refuses
 to race an active reservation. A partial BGP transition remains fenced.
 [BGP runbook](../operations/bgp.md)
+
+## Stage 09 security and recovery
+
+New owned deployments install a management allow-list and namespace-local
+redirect restrictions. Normal profile home assignments remain as rendered.
+The full profile can separately opt into manual [recovery](../operations/recovery.md)
+and [failback](../operations/failback.md). The controller uses the same
+deployment lock, plus the existing benchmark reservation. Pending operation
+state blocks conflicting provisioning and benchmark changes.
