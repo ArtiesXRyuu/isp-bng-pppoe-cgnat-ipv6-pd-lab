@@ -60,19 +60,51 @@ def test_copy_parameters_escape_commas_quotes_and_newlines():
     assert list(csv.reader(io.StringIO(payload))) == [[value]]
 
 
+PEER = "10.255.0.25:3799"
+
+
+def radius_result(operation, response, *, received_id=3, sender=PEER, error=""):
+    request = "CoA" if operation == "coa" else "Disconnect"
+    accepted = int(bool(response and response.endswith("-ACK")))
+    rejected = int(bool(response and response.endswith("-NAK")))
+    received = f"Received {response} Id {received_id} from {sender} to 10.255.0.30:1 length 20\n"
+    stdout = (
+        f"Sent {request}-Request Id 3 from 0.0.0.0:1 to {PEER} length 72\n"
+        + (received if response else "")
+        + f"Packet summary:\nAccepted : {accepted}\nRejected : {rejected}\n"
+        + f"Lost : {int(not response)}\nPassed filter : {int(bool(response))}\nFailed filter : 0\n"
+    )
+    return SimpleNamespace(stdout=stdout, stderr=error, returncode=int(not response))
+
+
 @pytest.mark.parametrize(
-    ("operation", "text", "wanted"),
+    ("operation", "response", "error", "wanted"),
     [
-        ("coa", "Received CoA-ACK Id 3", "CoA-ACK"),
-        ("coa", "Received CoA-NAK Id 3", "CoA-NAK"),
-        ("disconnect", "Received Disconnect-ACK Id 9", "Disconnect-ACK"),
-        ("disconnect", "Received Disconnect-NAK Id 9", "Disconnect-NAK"),
-        ("disconnect", "No reply from server", "TIMEOUT"),
-        ("disconnect", "Error verifying reply", "UNVERIFIED"),
+        ("coa", "CoA-ACK", "", "CoA-ACK"),
+        ("coa", "CoA-NAK", "", "CoA-NAK"),
+        ("disconnect", "Disconnect-ACK", "", "Disconnect-ACK"),
+        ("disconnect", "Disconnect-NAK", "", "Disconnect-NAK"),
+        ("disconnect", None, "No reply from server", "TIMEOUT"),
+        ("disconnect", None, "Reply verification failed", "UNVERIFIED"),
     ],
 )
-def test_dynamic_ack_nak_and_timeout_are_distinct(operation, text, wanted):
-    assert outcome(operation, SimpleNamespace(stdout=text, stderr="")) == wanted
+def test_dynamic_ack_nak_and_timeout_are_distinct(operation, response, error, wanted):
+    assert outcome(operation, radius_result(operation, response, error=error), PEER) == wanted
+
+
+@pytest.mark.parametrize("change", ["wrong id", "wrong sender", "wrong exit", "no summary"])
+def test_dynamic_needs_verified_exit_identity_and_statistics(change):
+    result = radius_result(
+        "coa",
+        "CoA-ACK",
+        received_id=4 if change == "wrong id" else 3,
+        sender="10.255.0.26:3799" if change == "wrong sender" else PEER,
+    )
+    if change == "wrong exit":
+        result.returncode = 1
+    if change == "no summary":
+        result.stdout = result.stdout.partition("Packet summary:")[0]
+    assert outcome("coa", result, PEER) == "UNVERIFIED"
 
 
 def test_dynamic_requires_current_inventory_nas_and_session():
@@ -83,3 +115,16 @@ def test_dynamic_requires_current_inventory_nas_and_session():
     target.update(node="bng-01", sid="untrusted")
     with pytest.raises(LabError, match="identifier"):
         send(aaa, target, "disconnect")
+
+
+def test_bidirectional_tc_rates_are_required():
+    from automation.subscriber_manager.dynamic import tc_rates
+
+    qdiscs = [
+        {"kind": "tbf", "handle": "1:", "root": True, "options": {"rate": 3125000}},
+        {"kind": "ingress", "handle": "ffff:"},
+    ]
+    filters = [{"kind": "u32", "options": {"actions": [{"kind": "police", "rate": 625000}]}}]
+    assert tc_rates(qdiscs, [], filters) == (3125000, 625000)
+    assert tc_rates(qdiscs, [], []) is None
+    assert tc_rates(qdiscs, [{"kind": "htb"}], filters) is None

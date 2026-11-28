@@ -49,11 +49,9 @@ def test_circuit_and_nas_checks_precede_password_lookup():
     assert "&Called-Station-Id !~ /^s" in require_nas
     site = files["site.conf"]
     assert (
-        site.index("known_circuit")
-        < site.index("radius_authorized(")
-        < site.index("\n        sql\n")
+        site.index("known_circuit") < site.index("radius_policy(") < site.index("\n        sql\n")
     )
-    assert "radius_admit(" in site
+    assert "radius_admit_checked(" in site
     assert "Framed-Pool" in site and "Framed-IP-Address :=" not in site
 
 
@@ -106,3 +104,18 @@ def test_release_and_aaa_dependency_gates_remain_closed():
     for scope, blocker in [("aaa", "stage05.packages"), ("deploy", "stage02.apt_snapshot")]:
         with pytest.raises(LabError, match=blocker):
             gate(lock, scope)
+
+
+def test_signed_readiness_probe_uses_no_subscriber_data():
+    sent = []
+
+    def probe(node, attrs, *, inspect_reply):
+        sent.append((node, attrs, inspect_reply))
+        return SimpleNamespace(stdout='Access-Reject\n Reply-Message = "isp-aaa-ready"')
+
+    obj = SimpleNamespace(bngs=["bng-01"], hosts={"bng-01": "10.255.0.25"}, auth_request=probe)
+    assert AAA.check_authentication(obj)
+    for node, attrs, inspected in sent:
+        assert node == "bng-01" and inspected and attrs["User-Name"] == "ISP-READINESS"
+        assert attrs["Service-Type"] == "Authenticate-Only"
+        assert not {"Acct-Session-Id", "Called-Station-Id", "CHAP-Password"} & attrs.keys()

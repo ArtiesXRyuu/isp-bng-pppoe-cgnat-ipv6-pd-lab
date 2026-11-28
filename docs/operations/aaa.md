@@ -68,3 +68,20 @@ until the next accounting cycle and the pinned NAS accounting failure policy.
 The configuration asks the NAS to time out accounting after 20 seconds of
 failure and send interim updates every 60 seconds. Timing under real
 packet loss and SQL outage requires live acceptance.
+
+## Readiness and authorization snapshots
+
+The BNG always sends Framed-User for PPP. Signed Authenticate-Only
+traffic uses the configured NAS address and NAS identity and never
+creates an admission. The reserved ISP-READINESS username receives a
+signed Access-Reject with a successful SQL round-trip marker. This
+probe needs no subscriber credential and has no persistent rows or
+probe retention. Diagnostic CHAP requests use the ordinary credential
+and circuit checks and can return profile evidence without a Class.
+
+Authorization records a policy revision and rate. Post-auth locks the
+subscriber row, revalidates that snapshot, and builds the reply from
+the same committed admission. Status, credential, and assignment
+changes invalidate the old revision. A matching retransmission can
+reuse a recent admission before accounting begins. Conflicting reuse
+and duplicate admission against an open accounting session are denied.

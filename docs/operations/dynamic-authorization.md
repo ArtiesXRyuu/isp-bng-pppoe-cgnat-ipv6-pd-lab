@@ -1,29 +1,40 @@
 # Dynamic Authorization
 
-AAA-01 sends RFC 5176 requests to the management-only BNG listener
-using a separate per-NAS credential file. The firewall and pinned
-Accel-PPP dae-allowed entry both restrict the source to AAA-01. The
-sender addresses the NAS and includes NAS-Identifier, NAS-IP-Address,
-User-Name, Acct-Session-Id and Framed-IP-Address. The provisioning CLI
-requires one live, exact BNG session and one fresh SQL accounting row
-before sending.
+AAA-01 sends CoA and Disconnect from the managed network to UDP 3799.
+The namespace firewall and Accel-PPP both restrict the sender to AAA-01.
+Each NAS has its own private Dynamic Authorization key. Requests must
+include the NAS name and address, username, NAS session ID, IPv4, current
+Class, and Event-Timestamp. CoA also requires precisely one valid rate.
+The patched NAS rejects missing, duplicate, and unsupported attributes.
 
-Requests use a bounded timeout. ACK, NAK, timeout and unverified replies
-remain distinct. Disconnect-ACK is followed by checks for the NAS
-session, CPE routes and NAT, and Accounting-Stop for the original Class.
-A suspended subscriber still needs an independently verified PPP
-reconnect denial.
+A localhost-only Accel-PPP CLI column exposes the active Class. The
+controller joins it to fresh SQL accounting and the admission's NAS and
+circuit snapshot. It rechecks the NAS immediately before transmission.
+The NAS independently compares Class against the active session under its
+session lock. A request targeting the previous Class cannot target a new
+session that reused the NAS session ID or IPv4.
 
-The shaper uses Filter-Id as downstream/upstream in integer kbit/s. On
-CoA-ACK the CLI checks Accel-PPP's rate-limit column and the installed
-downstream qdisc. The integration suite sends ordinary peer traffic
-after the change. Actual rate enforcement requires later bandwidth tests.
-When a requested profile change cannot be verified the CLI reports the
-reconnect requirement.
+The request authenticator is verified and the timestamp must fall within
+30 seconds of NAS time. The listener suppresses an authenticated duplicate
+from a bounded in-memory cache for 61 seconds. Retransmission of a
+suppressed request may produce no reply even when the first request
+succeeded. The sender uses one bounded attempt and reconciles against
+the live state. The cache is volatile across restarts, clocks must be
+synchronized, and current Class matching stays mandatory. DAE uses the
+RFC 5176 Request and Response Authenticators. DAE Message-Authenticator
+and transport encryption are outside this lab implementation.
 
-The lab policy returns a NAK for unsupported CoA attributes. The
-pinned Dynamic Authorization code verifies the standard request
-authenticator and has no verified timestamp replay window or universal
-Message-Authenticator support on DAE replies. Session targeting limits
-stale requests to the original session. Replay within that session is a
-remaining limitation. Keep DAE on the isolated management segment.
+For FreeRADIUS 3.2.5 the controller requires the verified reply report,
+source, packet ID, summary and exit status. The tested Noble build returns exit 0 for ACK and exit 1 for a verified
+NAK that fails its default ACK filter. The latter must report a decoded
+NAK, one filter failure, and zero lost replies. Lost packets and invalid
+replies remain distinct.
+A result with insufficient evidence is UNVERIFIED.
+
+For CoA the controller checks the expected SQL profile, Class, reported
+Accel-PPP rate, downstream TBF, ingress u32 police rate and class state.
+This is kernel configuration evidence. Bandwidth enforcement requires
+later throughput tests. A successful Disconnect requires the old Class
+and Accounting-Stop to agree. When the CPE has returned on another
+Class, the new session is left intact. A suspended account stays
+ineligible for subsequent admissions.

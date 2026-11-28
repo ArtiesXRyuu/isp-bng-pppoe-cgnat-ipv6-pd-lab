@@ -22,7 +22,7 @@ from automation.subscriber_manager.database import copy_parameters, private_key
 from automation.topology import PROFILES
 
 PROFILES_SQL = ("basic", "standard", "premium")
-MUTATIONS = ("add", "activate", "suspend", "plan", "reset-password", "disconnect")
+MUTATIONS = ("add", "activate", "suspend", "plan", "reset-password", "disconnect", "reconcile")
 
 
 def account_id(value):
@@ -52,9 +52,14 @@ def provision_sql(action, username, actor, profile=None, credential=None):
     if action not in changes:
         raise LabError("unsupported provisioning mutation")
     account_id(username)
-    if profile is not None and profile not in PROFILES_SQL:
+    if (action in {"add", "plan"} and profile not in PROFILES_SQL) or (
+        action not in {"add", "plan"} and profile is not None
+    ):
         raise LabError("unknown service profile")
-    if credential is not None and not re.fullmatch(r"[0-9a-f]{64}", credential):
+    if (
+        action in {"add", "reset-password"}
+        and (credential is None or not re.fullmatch(r"[0-9a-f]{64}", credential))
+    ) or (action not in {"add", "reset-password"} and credential is not None):
         raise LabError("invalid generated credential")
     query = copy_parameters(
         "request",
@@ -65,14 +70,39 @@ def provision_sql(action, username, actor, profile=None, credential=None):
         "INSERT INTO radcheck (username, attribute, op, value) "
         "SELECT username, 'Cleartext-Password', ':=', credential FROM request;"
     )
+    followup = {"suspend": "disconnect", "reset-password": "credential-refresh"}.get(action)
+    runtime = (
+        f"""INSERT INTO subscriber_runtime_actions (username, kind, state, outcome)
+SELECT username, '{followup}', 'pending', 'awaiting owned runtime' FROM request
+ON CONFLICT (username, kind) DO UPDATE SET
+generation = gen_random_uuid(), state = 'pending',
+target_class = CASE WHEN subscriber_runtime_actions.state = 'pending'
+                    THEN subscriber_runtime_actions.target_class END,
+outcome = EXCLUDED.outcome, updated_at = now();"""
+        if followup
+        else ""
+    )
+    if action == "activate":
+        runtime = """UPDATE subscriber_runtime_actions
+SET state = 'cancelled', outcome = 'account activated', updated_at = now()
+WHERE kind = 'disconnect' AND state = 'pending' AND username = (SELECT username FROM request);"""
     return f"""
 BEGIN;
 {query}
 SELECT pg_advisory_xact_lock(hashtextextended(username, 105052)) FROM request;
+SELECT 1 FROM subscribers s JOIN request r USING (username) FOR UPDATE OF s;
 CREATE TEMP TABLE previous AS SELECT s.username, s.status, s.profile
 FROM subscriber_status s JOIN request USING (username);
-{changes[action]}
-{insert_credential if action == "add" else ""}
+DO $$
+DECLARE changed integer;
+BEGIN
+    {changes[action]}
+    GET DIAGNOSTICS changed = ROW_COUNT;
+    IF changed <> 1 THEN RAISE EXCEPTION 'expected exactly one subscriber mutation'; END IF;
+    {insert_credential if action == "add" else ""}
+END
+$$;
+{runtime}
 INSERT INTO provisioning_events(actor, username, action, before_state, after_state)
 SELECT r.actor, r.username, '{action}',
        (SELECT to_jsonb(p) FROM previous p), to_jsonb(s)
@@ -100,12 +130,33 @@ def listing(db, action, username):
         order = "r.acctupdatetime DESC"
     else:
         columns, order = "r.*", "r.username"
+        if action == "status":
+            columns += (
+                ", (SELECT COALESCE(json_agg(a ORDER BY a.kind), '[]'::json) "
+                "FROM subscriber_runtime_actions a WHERE a.username = r.username) "
+                "AS runtime_actions"
+            )
     text = db.psql(
         bindings + f"SELECT row_to_json(s) FROM (SELECT {columns} FROM {source} r"
         f"{join} ORDER BY {order} LIMIT 200) s;",
         "isp_provision",
     )
     return [json.loads(line) for line in text.splitlines()]
+
+
+def apply_runtime(aaa, fixture, args, actor, old):
+    from automation.subscriber_manager.dynamic import manage_live_session, reconcile_disconnect
+
+    if args.action in {"disconnect", "plan"}:
+        return manage_live_session(aaa, fixture, args.username, args.action, actor, args.plan)
+    result = {}
+    if args.action in {"reset-password", "reconcile"}:
+        from automation.subscriber_manager.credentials import reconcile_credential
+
+        result["credential_refresh"] = reconcile_credential(aaa, fixture, args.username, old=old)
+    if args.action in {"suspend", "reconcile"}:
+        result["disconnect"] = reconcile_disconnect(aaa, fixture, args.username, actor)
+    return result
 
 
 def main():
@@ -139,20 +190,26 @@ def main():
                 print(json.dumps(listing(aaa.db, args.action, args.username), indent=2))
                 return 0
             actor = actor_name()
-            if args.action != "disconnect":
+            old = None
+            if args.action == "reset-password":
+                old = aaa.db.credential(args.username)
+            if args.action not in {"disconnect", "reconcile"}:
                 credential = private_key() if args.action in {"add", "reset-password"} else None
                 aaa.db.psql(
                     provision_sql(args.action, args.username, actor, args.plan, credential),
                     "isp_provision",
                 )
             result = {"subscriber": args.username, "action": args.action, "sql": "applied"}
-            if args.action in {"suspend", "disconnect", "plan"}:
-                from automation.subscriber_manager.dynamic import manage_live_session
-
+            if args.action in {"disconnect", "reconcile"}:
+                result["sql"] = "no subscriber mutation"
+            if args.action == "add":
+                result["access_circuit"] = "unassigned"
+            if args.action in {"suspend", "disconnect", "plan", "reset-password", "reconcile"}:
                 fixture = Fixture(path, args.profile, rows, execute, docker, aaa=aaa)
-                result["runtime"] = manage_live_session(
-                    aaa, fixture, args.username, args.action, actor, args.plan
-                )
+                try:
+                    result["runtime"] = apply_runtime(aaa, fixture, args, actor, old)
+                except (LabError, OSError, ValueError):
+                    result["runtime"] = "UNVERIFIED; inspect durable pending actions and reconcile"
             print(json.dumps(result, indent=2))
             return 0
     except (LabError, OSError, ValueError) as exc:

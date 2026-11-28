@@ -22,3 +22,9 @@ This is independent of PostgreSQL's SCRAM login verifiers. Raw RADIUS
 or PPP authentication captures, daemon debug traces, PostgreSQL exports,
 backups and recovered secrets need restricted storage outside Git.
 FreeRADIUS verbose authentication logging is disabled by default.
+
+Rotation audits and pending-action records contain only public state and
+the operation result. The previous subscriber credential is never stored
+for retry. The signed readiness request uses no subscriber secret.
+Authenticate-Only diagnostics are separate from admission and create
+no persistent diagnostic or accounting row.

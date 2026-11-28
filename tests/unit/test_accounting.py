@@ -37,5 +37,18 @@ def test_failed_runtime_cannot_be_reported_as_pass(tmp_path):
     fixture = SimpleNamespace(book={"subscribers": ["SUB-001"]})
     with pytest.raises(LabError, match="unavailable"):
         acceptance(aaa, "radius", fixture)
-    content = (tmp_path / "aaa-radius-results.json").read_text()
+    content = next(tmp_path.glob("aaa-radius-evidence-*/results.json")).read_text()
     assert '"A01": "FAIL"' in content and "PASS" not in content
+
+
+def test_accounting_upgrade_is_forward_only():
+    from hashlib import sha256
+
+    records = migrations()
+    old = (
+        "3ad6c23526e528641a935876c850753189046426d19e10d4b38ac5eae7d7fa81",
+        "38943e30e4eee645be06a8f32180cf95860418150c9876514a547b9ec91af246",
+    )
+    assert tuple(sha256(row[2].encode()).hexdigest() for row in records[:2]) == old
+    assert records[2][0] == "003_accounting_integrity"
+    assert "DELETE FROM radacct" not in records[2][2]

@@ -11,11 +11,25 @@ server isp_aaa {
     }
 
     authorize {
+        known_nas
+        # PPPoE always sends Framed-User. A signed Authenticate-Only probe is
+        # limited to a SQL round-trip and an Access-Reject with no persistent writes.
+        if (&Service-Type == Authenticate-Only && &User-Name == "ISP-READINESS") {
+            if ("%{sql:SELECT 1}" == "1") {
+                update reply {
+                    Reply-Message := "isp-aaa-ready"
+                }
+            }
+            reject
+        }
+        if (!&Service-Type || (&Service-Type != Framed-User && &Service-Type != Authenticate-Only)) {
+            reject
+        }
         known_circuit
         update control {
-            Tmp-String-0 := "%{sql:SELECT rate FROM radius_authorized($principal)}"
+            Tmp-String-0 := "%{sql:SELECT version || ':' || rate FROM radius_policy($principal)}"
         }
-        if (&control:Tmp-String-0 !~ /^[0-9]+\/[0-9]+$$/) {
+        if (&control:Tmp-String-0 !~ /^[0-9a-f-]{36}:[0-9]+\/[0-9]+$$/) {
             reject
         }
         sql
@@ -36,24 +50,43 @@ server isp_aaa {
 
     post-auth {
         update control {
-            Tmp-String-1 := "%{sql:SELECT radius_admit($principal, '%{Acct-Session-Id}')}"
+            Tmp-String-2 := "false"
         }
-        if (&control:Tmp-String-1 !~ /^[0-9a-f]{32}$$/) {
-            reject
+        if (&Service-Type == Authenticate-Only) {
+            update control {
+                Tmp-String-2 := "true"
+            }
         }
-        update reply {
-            Class := "0x%{control:Tmp-String-1}"
-            Service-Type := Framed-User
-            Framed-Protocol := PPP
-            Framed-Pool := "subscribers"
-            Acct-Interim-Interval := 60
-            Filter-Id := "%{control:Tmp-String-0}"
+        update control {
+            Tmp-String-1 := "%{sql:SELECT radius_admit_checked($principal, '%{Acct-Session-Id}', '%{control:Tmp-String-0}', %{control:Tmp-String-2})}"
+        }
+        if (&Service-Type == Authenticate-Only) {
+            if (&control:Tmp-String-1 !~ /^diagnostic:([0-9]+\/[0-9]+)$$/) {
+                reject
+            }
+            update reply {
+                Filter-Id := "%{1}"
+            }
+        }
+        else {
+            if (&control:Tmp-String-1 !~ /^([0-9a-f]{32}):([0-9]+\/[0-9]+)$$/) {
+                reject
+            }
+            update reply {
+                Class := "0x%{1}"
+                Filter-Id := "%{2}"
+                Service-Type := Framed-User
+                Framed-Protocol := PPP
+                Framed-Pool := "subscribers"
+                Acct-Interim-Interval := 60
+            }
         }
 
         Post-Auth-Type REJECT {
             # This record contains canonical identifiers only. Request or password
             # data that fails validation is deliberately absent.
-            if (&User-Name =~ /^SUB-[0-9]{3}$$/ && &NAS-Identifier =~ /^isp-bng-0[12]$$/) {
+            if (&Service-Type == Framed-User && &User-Name =~ /^SUB-[0-9]{3}$$/ && \
+                &NAS-Identifier =~ /^isp-bng-0[12]$$/) {
                 update control {
                     Tmp-String-1 := "%{sql:SELECT radius_reject('%{User-Name}', '%{Packet-Src-IP-Address}', '%{NAS-Identifier}', '', '', '')}"
                 }
@@ -74,10 +107,10 @@ server isp_aaa {
             (&Acct-Terminate-Cause && &Acct-Terminate-Cause !~ /^[0-9A-Za-z-]{1,64}$$/) || \
             (&NAS-Port-Id && &NAS-Port-Id !~ /^[0-9A-Za-z_.-]{1,16}$$/) || \
             &Acct-Status-Type !~ /^(Start|Interim-Update|Stop)$$/) {
-            reject
+            do_not_respond
         }
         update control {
-            Tmp-String-0 := "%{sql:SELECT radius_account('%{Acct-Status-Type}', '%{hex:&Class}', '%{User-Name}', '%{Packet-Src-IP-Address}', '%{NAS-Identifier}', '%{Called-Station-Id}', '%{Calling-Station-Id}', '%{Acct-Session-Id}', '%{Framed-IP-Address}', to_timestamp(COALESCE(NULLIF('%{integer:&Event-Timestamp}', '')::bigint, %l - %{%{Acct-Delay-Time}:-0})), %{%{Acct-Session-Time}:-0}, %{%{Acct-Input-Gigawords}:-0}::numeric * 4294967296 + %{%{Acct-Input-Octets}:-0}, %{%{Acct-Output-Gigawords}:-0}::numeric * 4294967296 + %{%{Acct-Output-Octets}:-0}, '%{Acct-Terminate-Cause}', '%{NAS-Port-Id}')}"
+            Tmp-String-0 := "%{sql:SELECT radius_account_packet('%{Acct-Status-Type}', '%{hex:&Class}', '%{User-Name}', '%{Packet-Src-IP-Address}', '%{NAS-Identifier}', '%{Called-Station-Id}', '%{Calling-Station-Id}', '%{Acct-Session-Id}', '%{Framed-IP-Address}', %l, NULLIF('%{integer:&Event-Timestamp}', '')::bigint, %{%{Acct-Delay-Time}:-0}, %{%{Acct-Session-Time}:-0}, %{%{Acct-Input-Octets}:-0}, %{%{Acct-Input-Gigawords}:-0}, %{%{Acct-Output-Octets}:-0}, %{%{Acct-Output-Gigawords}:-0}, '%{Acct-Terminate-Cause}', '%{NAS-Port-Id}')}"
         }
         if (&control:Tmp-String-0 != "1") {
             # Suppress Accounting-Response so the NAS observes failure and retries.

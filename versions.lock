@@ -183,3 +183,7 @@ sha256 = "f6615070c24995428e1d7887d2c9f59dfcaf31491a6e6425e22a58dba3823c0d"
 [stage05.archive_observations]
 freeradius_amd64_sha256 = "8736bcf22a3fc7b4691515487f0516b26c8b8b8b76ba5ba2d4f2881bb84a54e7"
 postgresql_amd64_sha256 = "d60ae76fb862cd4cca7bfdcdcdcc271c5e1d75f6b7915305ce2d962735a4b666"
+
+[stage05.accel_patch]
+upstream_commit = "d80cdc61e82f7beb578f6c8232644f508ec95bb5"
+sha256 = "b99e1890ed8c811c992b7540a16650da1b3036b2972d1a341112612a2d79a5ba"

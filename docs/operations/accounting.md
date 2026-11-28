@@ -1,30 +1,57 @@
 # RADIUS accounting
 
-Accepted sessions receive a random 128-bit Class token tied to the username,
-NAS, terminal and NAS session ID in PostgreSQL. Accel-PPP echoes Class into
-accounting. The SQL ingress combines this admission identity with source IP,
-CPE MAC, and the assigned IPv4 range. Acct-Session-Id can repeat across NAS
-devices and after a NAS restart. Class separates those records and also
-separates later sessions that reuse an address.
+A committed admission stores a random 128-bit RADIUS Class and the
+subscriber, NAS identity and source, circuit, MAC, session ID, profile,
+rate, and IPv4 pool used at authorization. The BNG echoes Class in
+accounting. The same NAS session ID or IPv4 can be reused with a new
+Class, subject to the accounting integrity checks below.
 
-The PostgreSQL schema keeps the FreeRADIUS 3.2 radacct and radpostauth
-contracts and adds NAS identity. Start, Interim-Update and Stop record
-UTC timestamps. The timestamp uses Event-Timestamp when available and the
-receipt time adjusted for Acct-Delay-Time otherwise. Interim updates and
-Stops use the same session row. Counters are absolute values reconstructed
-from the 32-bit octets and gigawords. The database keeps maxima instead of
-adding repeated values. Counter decreases are treated as stale or reset
-observations and do not reduce stored totals. A lower counter after a reset
-can understate traffic until the NAS counter exceeds its previous maximum.
+Start, Interim-Update, and Stop are distinct observations. PostgreSQL
+stores UTC timestamps. A valid Event-Timestamp takes precedence. In its
+absence the server uses the receipt time adjusted by Acct-Delay-Time.
+The SQL boundary limits delay to 300 seconds, allows five seconds of
+future event skew, and checks plausibility against admission and the
+previous observations. Mandatory NULL values, conflicts in identity or
+address, impossible timing, and conflicting Stops return failure. The
+server suppresses Accounting-Response when SQL cannot accept an event.
 
-Repeated Stop preserves the first observed Stop. A delayed Start can fill
-the start of a closed record. Delayed Interim-Update cannot reopen one.
-An interrupted session with no received Stop stays open and becomes stale.
-NAS Accounting-On and Accounting-Off are acknowledged without fabricating
-per-session Stops. During SQL failure the server suppresses
-Accounting-Response so the NAS can observe the failure and retry.
+A valid repeat is idempotent. A delayed Start can fill a missing start
+before an observed Stop. It cannot reopen the record or move a known
+Start. Delayed interims leave closed records untouched. Repeated Stops
+preserve the first valid Stop and its cause. Accounting-On and
+Accounting-Off do not synthesize per-session Stops.
 
-Stage 06 CGNAT events should use NAS identity, accounting session ID, Class
-or unique row ID, assigned subscriber IPv4 and the UTC time interval. IP alone
-is unsuitable when addresses are reassigned. Stage 07 can add correlated
-IPv6-PD records through the existing schema extension point.
+Counter values combine the 32-bit octets and gigawords. Increasing
+gigawords preserve an observed wrap. A decrease in newer reconstructed
+counters marks the record ambiguous for reset or unreported wrap.
+Out-of-order observations do not add to or reduce the stored high-water
+values. Those values do not establish exact traffic totals after a reset.
+
+## IPv4 attribution for Stage 06
+
+Use the reporting role and the read-only lookup, passing the subscriber
+IPv4 and the UTC time from the future CGNAT event.
+
+    SELECT * FROM lookup_ipv4_allocation('100.64.0.10', '2026-11-28T00:00:00Z');
+
+| Result | Meaning |
+| --- | --- |
+| unique-verified-match | A single complete, internally consistent observed interval contains the event, with no other plausible allocation |
+| no-match | No observed candidate covers the time |
+| ambiguous-match | Multiple complete intervals contain the event |
+| incomplete-interval | One candidate could cover the event but its boundaries or admission snapshot cannot establish attribution |
+| conflicting-allocation | Multiple candidates could cover the event, including an incomplete or overlapping interval |
+
+Only a unique verified match returns the account and Class. Candidate
+counts are available for the other results. The verified interval uses
+observed Start inclusive and Stop exclusive. Admission establishes an
+earlier policy decision. It does not show when the IPv4 was assigned.
+The last accepted accounting time shows the most recent observation.
+It is insufficient to close an open interval. The admission-to-Start gap
+and missing Stops therefore remain explicit ambiguities. Dynamic reuse
+can continue even when a previous Stop is missing, and the lookup flags
+the affected overlap. Historical rows upgraded from migrations 001 and
+002 stay available as legacy evidence.
+
+Stage 06 needs live proof of the admission, allocation, and accounting
+relationship before using this lookup for subscriber attribution.

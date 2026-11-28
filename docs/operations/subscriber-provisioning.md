@@ -22,15 +22,23 @@ rows while preserving account changes, passwords, and accounting.
     scripts/subscriberctl disconnect SUB-001 --apply
 
 Mutations preview without --apply. Added accounts start suspended and
-have no circuit. The managed lab refreshes the CPE credential on an
-explicit session connect. Password rotation takes effect on the next
-authentication after the CPE receives the rotated secret. The CLI
-does not print it. Each state transaction records the operator, account,
-operation and prior/current public state. A failed SQL operation rolls
-back the state and its audit record.
+the CLI reports them as having no assigned access circuit. A duplicate
+add or an update that affects no account fails before writing a success
+audit entry. Circuit assignments remain operator-managed inventory.
+The opt-in test bindings expire and leave the underlying assignments
+untouched.
 
-Suspend blocks new authorization and attempts to disconnect an active
-session once live NAS state and a recent accounting record agree. Pending
-means the SQL policy was applied and termination evidence is outstanding.
-Plan changes use the same live target checks for CoA. Reconnect applies
-the current SQL plan when live CoA cannot be verified.
+Password rotation changes SQL first and saves a durable credential-refresh
+action. The controller writes the new secret atomically to the owned CPE.
+A signed Authenticate-Only test verifies the new credential and rejects
+the old one when it is available in the same operation. The previous
+credential is held only in process memory and is unavailable on retry.
+An established PPP session continues. Managed reconnects reread SQL.
+A failed CPE write is retried from the current SQL secret.
+
+Suspension atomically saves a pending Disconnect and the new status.
+A retry is pinned to the first verified Class, and cannot retarget a
+replacement session. Activation cancels a pending suspension action.
+Inspect and retry pending work through the owned instance.
+
+    scripts/subscriberctl reconcile SUB-001 --apply

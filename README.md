@@ -151,3 +151,8 @@ Render and check the profiles with:
 
 See the [AAA runbook](docs/operations/aaa.md), [subscriber provisioning](docs/operations/subscriber-provisioning.md),
 and [runtime status](docs/status.md).
+
+Stage 05 final hardening makes IPv4 attribution explicit. The read-only
+lookup reports a verified match only for a complete, uncontested observed
+interval. RADIUS readiness does not create subscriber admissions.
+[Accounting and Stage 06 correlation](docs/operations/accounting.md)

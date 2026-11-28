@@ -563,18 +563,16 @@ def healthcheck(path, plan, info):
         )
         fixture.verify_policy()
         if aaa:
-            fresh = {
-                (row["subscriber"], row["session"], row["nas"])
-                for row in aaa_status["accounting"]
-                if row["fresh"] == "t"
-            }
-            require(
-                all(
-                    (entry["subscriber"], entry["session_identity"], "isp-" + entry["bng"]) in fresh
-                    for entry in status["sessions"]
-                ),
-                "active PPP accounting is missing or stale",
-            )
+            from automation.subscriber_manager.dynamic import live_target, open_record
+
+            for entry in status["sessions"]:
+                target = live_target(fixture, entry["subscriber"])
+                require(
+                    target is not None
+                    and target["sid"] == entry["session_identity"]
+                    and open_record(aaa, target) == target["class"],
+                    "active PPP Class lacks fresh, unambiguous SQL accounting",
+                )
         print("PPP security policy readiness PASS")
         require(
             all(value == "ready" for value in status["bngs"].values()) and not status["errors"],

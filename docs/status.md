@@ -140,3 +140,11 @@ kernel features, and insufficient namespace capabilities. Container
 image builds, Trivy, and SBOM generation remain NOT RUN. Stage 06
 requires verified PPPoE and AAA admission plus the accounting identity
 and address-interval contract.
+
+### Stage 05 final hardening
+
+Migration 003 preserves historical accounting and applies forward-only
+integrity checks to new admissions and allocation intervals. Signed
+readiness leaves no accounting-like records. CoA and Disconnect require
+the active Class and a short replay window. Live A01–A05 remain BLOCKED.
+The existing signed package, image security, and runtime gates still apply.

@@ -319,7 +319,7 @@ class AAA:
                 raise LabError("FreeRADIUS SQL role could not query the database")
             self.start_radius()
             private_json(self.state, {"pap": pap})
-            self.check_authentication(pap=pap)
+            self.check_authentication()
         except BaseException:
             self.state.unlink(missing_ok=True)
             self.stop_radius()
@@ -360,45 +360,31 @@ class AAA:
                 result.stdout = "\n".join(
                     line
                     for line in response.splitlines()
-                    if line.strip().startswith(("Access-", "Framed-Pool ", "Filter-Id "))
+                    if line.strip().startswith(
+                        ("Access-", "Framed-Pool ", "Filter-Id ", "Reply-Message ")
+                    )
                 )
             return result
         finally:
             if wrong_secret:
                 self.exec(node, "rm", "-f", key)
 
-    def check_authentication(self, *, pap=False):
-        # Use a configured NAS path, valid credentials and a real physical circuit.
-        # This proves SQL/AAA admission readiness independently of live PPP evidence.
+    def check_authentication(self):
+        # radclient -b verifies the signed reply. The SQL marker in this
+        # Access-Reject proves the NAS path and database without an admission.
         for node in self.bngs:
-            circuit = next(
-                (
-                    row
-                    for row in self.plan["circuits"]
-                    if row[1] == f"isp-{node}" and self.db.subscriber_state(row[0]) == "active"
-                ),
-                None,
-            )
-            can_admit = circuit is not None
-            if circuit is None:
-                # Query a signed negative case when all accounts are deliberately suspended.
-                circuit = next(row for row in self.plan["circuits"] if row[1] == f"isp-{node}")
-            account, nas, ip, terminal, mac, *_ = circuit
             attrs = {
-                "User-Name": account if can_admit else "SUB-000",
-                "NAS-Identifier": nas,
-                "NAS-IP-Address": ip,
-                "Called-Station-Id": terminal,
-                "Calling-Station-Id": mac,
-                "Acct-Session-Id": private_key()[:16],
+                "User-Name": "ISP-READINESS",
+                "NAS-Identifier": f"isp-{node}",
+                "NAS-IP-Address": self.hosts[node],
+                "Service-Type": "Authenticate-Only",
                 "Message-Authenticator": "0x00",
-                "User-Password" if pap else "CHAP-Password": (
-                    self.db.credential(account) if can_admit else private_key()
-                ),
             }
-            reply = self.auth_request(node, attrs)
-            expected = "Access-Accept" if can_admit else "Access-Reject"
-            if expected not in reply.stdout:
+            reply = self.auth_request(node, attrs, inspect_reply=True)
+            if (
+                "Access-Reject" not in reply.stdout
+                or 'Reply-Message = "isp-aaa-ready"' not in reply.stdout
+            ):
                 raise LabError(f"{node}: SQL-backed RADIUS readiness probe failed")
         return True
 
@@ -432,23 +418,25 @@ class AAA:
             except LabError:
                 result[name] = False
         result["authentication"] = "NOT RUN"
+        result["radius_communication"] = "NOT RUN"
+        result["ppp_authentication"] = "REQUIRES LIVE SESSION EVIDENCE"
         result["accounting"] = []
         result["dynamic_authorization"] = "REQUIRES LIVE EVIDENCE"
         if all(result[name] for name in checks):
             if probe:
                 try:
-                    result["authentication"] = self.check_authentication(
-                        pap=json.loads(self.state.read_text())["pap"]
-                    )
+                    result["authentication"] = self.check_authentication()
                 except LabError:
                     result["authentication"] = False
+            result["radius_communication"] = result["authentication"]
             result["accounting"] = self.accounting_status()
         result["ready"] = all(result[name] for name in checks) and result["authentication"] is True
         return result
 
     def set_capacity(self, enabled):
         self.db.psql(
-            "INSERT INTO radius_fixture_capacity VALUES (true) ON CONFLICT DO NOTHING;"
+            "INSERT INTO radius_fixture_capacity VALUES (true, now() + interval '2 hours') "
+            "ON CONFLICT (enabled) DO UPDATE SET expires_at = EXCLUDED.expires_at;"
             if enabled
             else "DELETE FROM radius_fixture_capacity;"
         )

@@ -2,7 +2,10 @@
 
 import json
 import sys
+import time
 from contextlib import contextmanager
+from pathlib import Path
+from tempfile import mkdtemp
 
 from automation.ipam.validate import load_inventory
 from automation.lab_namespace import namespace_run
@@ -20,6 +23,7 @@ from automation.render_access import make_access_plan
 from automation.subscriber_manager.cli import provision_sql
 from automation.subscriber_manager.database import copy_parameters, private_key
 from automation.subscriber_manager.dynamic import (
+    current_rate,
     live_target,
     open_record,
     send,
@@ -28,16 +32,20 @@ from automation.subscriber_manager.dynamic import (
 )
 
 
-def first_account(aaa, fixture):
-    return next(
-        sub for sub in fixture.book["subscribers"] if aaa.db.subscriber_state(sub) == "active"
-    )
+def subscribers_by_status(aaa, fixture):
+    active, suspended = [], []
+    for sub in fixture.book["subscribers"]:
+        status = aaa.db.subscriber_state(sub)
+        require(status in {"active", "suspended"}, f"missing SQL subscriber status for {sub}")
+        (active if status == "active" else suspended).append(sub)
+    return active, suspended
 
 
 def request(aaa, circuit, **overrides):
     account, nas, address, terminal, mac, *_ = circuit
     fields = {
         "User-Name": account,
+        "Service-Type": "Authenticate-Only",
         "NAS-Identifier": nas,
         "NAS-IP-Address": address,
         "Called-Station-Id": terminal,
@@ -98,18 +106,19 @@ def negative_ports(aaa, fixture, sub):
 
 @contextmanager
 def temporary_account(aaa, original, replacement):
-    def assign(source, destination):
-        data = copy_parameters("binding", "source text, destination text", [(source, destination)])
-        aaa.db.psql(
-            data + "UPDATE subscriber_circuits c SET username = b.destination FROM binding b "
-            "WHERE c.username = b.source;"
-        )
-
-    assign(original, replacement)
+    binding = copy_parameters("binding", "original text, username text", [(original, replacement)])
+    aaa.db.psql(
+        binding + "DELETE FROM radius_fixture_circuits WHERE expires_at <= now(); "
+        "INSERT INTO radius_fixture_circuits (username, original, expires_at) "
+        "SELECT username, original, clock_timestamp() + interval '3 minutes' FROM binding;"
+    )
     try:
         yield
     finally:
-        assign(replacement, original)
+        aaa.db.psql(
+            binding + "DELETE FROM radius_fixture_circuits c USING binding b "
+            "WHERE (c.username, c.original) = (b.username, b.original);"
+        )
 
 
 def auth_cases(aaa, fixture, directory, sub):
@@ -117,7 +126,10 @@ def auth_cases(aaa, fixture, directory, sub):
     circuit = next(row for row in aaa.plan["circuits"] if row[0] == sub)
     fields = request(aaa, circuit)
     response = accepted(aaa, node, fields, True)
-    require("Framed-Pool" in response and "Filter-Id" in response, "missing verified SQL profile")
+    require(
+        f'Filter-Id = "{current_rate(aaa.db, sub)}"' in response,
+        "missing verified diagnostic profile",
+    )
     wrong_nas = request(
         aaa, circuit, **{"NAS-Identifier": "isp-bng-02" if node == "bng-01" else "isp-bng-01"}
     )
@@ -128,6 +140,13 @@ def auth_cases(aaa, fixture, directory, sub):
         wrong_nas,
     ):
         accepted(aaa, node, case, False)
+    for foreign in (name for name in aaa.bngs if name != node):
+        wrong_source = request(
+            aaa,
+            circuit,
+            **{"NAS-Identifier": f"isp-{foreign}", "NAS-IP-Address": aaa.hosts[foreign]},
+        )
+        accepted(aaa, foreign, wrong_source, False)
     for account in ("SUB-007", "SUB-008"):
         with temporary_account(aaa, sub, account):
             context = [account, *circuit[1:]]
@@ -147,7 +166,7 @@ def auth_cases(aaa, fixture, directory, sub):
     wrong_circuit(directory / "wrong-terminal", fixture, sub)
 
 
-def unavailable_cases(aaa, fixture, sub):
+def unavailable_cases(aaa, fixture, sub, directory):
     fixture.disconnect(sub)
     node = fixture.book["subscribers"][sub]["home"]
     circuit = next(row for row in aaa.plan["circuits"] if row[0] == sub)
@@ -170,7 +189,7 @@ def unavailable_cases(aaa, fixture, sub):
                     "FreeRADIUS outage did not discard request",
                 )
             with collect(
-                aaa.path / ("aaa-sql-outage" if expect_reject else "aaa-radius-outage"),
+                directory / ("aaa-sql-outage" if expect_reject else "aaa-radius-outage"),
                 fixture,
                 [point],
                 seconds=36,
@@ -257,7 +276,8 @@ def persistence_cases(aaa, fixture, sub):
     verify_stop(aaa, fixture, target, token)
     before = row_by_token(aaa, token)
     credential = aaa.db.credential(sub)
-    plan = next(row for row in aaa.plan["subscribers"] if row[0] == sub)[2]
+    before_state = aaa.db.subscriber(sub)
+    plan = before_state["profile"]
     alternate = "standard" if plan != "standard" else "basic"
     aaa.db.psql(provision_sql("plan", sub, "acceptance", alternate), "isp_provision")
     try:
@@ -270,9 +290,7 @@ def persistence_cases(aaa, fixture, sub):
             row_by_token(aaa, token) == before and aaa.db.credential(sub) == credential,
             "restart or seed changed accounting or a credential",
         )
-        current = aaa.db.psql(
-            "SELECT profile FROM subscriber_status WHERE username = 'SUB-001';", "isp_provision"
-        )
+        current = aaa.db.subscriber(sub)["profile"]
         require(
             aaa.db.schema_ready() and current == alternate,
             "migration or seed replaced the provisioned profile",
@@ -284,16 +302,29 @@ def persistence_cases(aaa, fixture, sub):
         aaa.db.psql(provision_sql("plan", sub, "acceptance", plan), "isp_provision")
 
 
-def dynamic_cases(aaa, fixture, sub):
+def dynamic_cases(aaa, fixture, directory, sub):
     target, token = start_session(aaa, fixture, sub)
     original = shaper(fixture, target)
-    plan = next(row for row in aaa.plan["subscribers"] if row[0] == sub)[2]
+    before_state = aaa.db.subscriber(sub)
+    plan = before_state["profile"]
     alternate = "standard" if plan != "standard" else "basic"
-    rate = "/".join(map(str, aaa.plan["profiles"][alternate]))
     try:
         unknown = {**target, "sid": private_key()[:16]}
         require(send(aaa, unknown, "disconnect") == "Disconnect-NAK", "missing unknown-session NAK")
-        require(send(aaa, unknown, "coa", rate) == "CoA-NAK", "missing unknown-session CoA NAK")
+        require(send(aaa, unknown, "coa", original) == "CoA-NAK", "missing unknown-session CoA NAK")
+        for timestamp in (int(time.time()) - 60, int(time.time()) + 60):
+            require(
+                send(aaa, target, "coa", original, timestamp=timestamp) == "CoA-NAK",
+                "out-of-window CoA did not receive NAK",
+            )
+        for invalid in (
+            {**target, "class": private_key()[:32]},
+            {**target, "subscriber": "SUB-000"},
+        ):
+            require(
+                send(aaa, invalid, "disconnect") == "Disconnect-NAK",
+                "wrong Class or username did not receive NAK",
+            )
         wrong_nas = "isp-bng-02" if target["node"] == "bng-01" else "isp-bng-01"
         require(
             send(aaa, target, "disconnect", nas_override=wrong_nas) == "Disconnect-NAK",
@@ -308,6 +339,7 @@ def dynamic_cases(aaa, fixture, sub):
             "incorrect Dynamic Authorization secret was not discarded",
         )
         aaa.db.psql(provision_sql("plan", sub, "acceptance", alternate), "isp_provision")
+        rate = current_rate(aaa.db, sub)
         require(send(aaa, target, "coa", rate) == "CoA-ACK", "CoA not verified")
         poll(lambda: shaper(fixture, target) == rate, "changed BNG shaper state", 10)
         require(original != rate, "CoA test selected current shaper rate")
@@ -324,41 +356,57 @@ def dynamic_cases(aaa, fixture, sub):
         aaa.db.psql(provision_sql("suspend", sub, "acceptance"), "isp_provision")
         require(send(aaa, target, "disconnect") == "Disconnect-ACK", "Disconnect not verified")
         verify_stop(aaa, fixture, target, token)
-        negative(aaa.path / "aaa-suspended-reconnect", fixture, sub, "suspended")
+        negative(directory / "aaa-suspended-reconnect", fixture, sub, "suspended")
     finally:
-        aaa.db.psql(provision_sql("activate", sub, "acceptance"), "isp_provision")
+        restore = "activate" if before_state["status"] == "active" else "suspend"
+        aaa.db.psql(provision_sql(restore, sub, "acceptance"), "isp_provision")
         aaa.db.psql(provision_sql("plan", sub, "acceptance", plan), "isp_provision")
 
 
 def acceptance(aaa, suite, fixture):
     case_groups = {"radius": ("A01", "A02", "A04"), "accounting": ("A03",), "dynamic": ("A05",)}
     results = dict.fromkeys(("A01", "A02", "A03", "A04", "A05"), "NOT RUN")
-    report = aaa.path / f"aaa-{suite}-results.json"
     case = case_groups[suite][0]
-    directory = aaa.path / f"aaa-{suite}-evidence"
-    directory.mkdir(mode=0o700)
+    directory = Path(mkdtemp(prefix=f"aaa-{suite}-evidence-", dir=aaa.path))
+    report = directory / "results.json"
     try:
-        sub = first_account(aaa, fixture)
+        active, suspended = subscribers_by_status(aaa, fixture)
+        require(active, "no active SQL subscribers in this profile")
         if suite == "radius":
             aaa.check_authentication()
             access = make_access_plan(aaa.profile, load_inventory(aaa.path / "inventory.json"))
-            discover(directory / "pppoe", fixture, access, sub)
-            target = live_target(fixture, sub)
-            poll(lambda: open_record(aaa, target), "SQL session correlation", 15)
-            profile = next(row[2] for row in aaa.plan["subscribers"] if row[0] == sub)
-            rate = "/".join(map(str, aaa.plan["profiles"][profile]))
-            require(shaper(fixture, target) == rate, "PPP subscriber profile did not reach the NAS")
+            for sub in active:
+                discover(directory / f"pppoe-{sub}", fixture, access, sub)
+                target = live_target(fixture, sub)
+                require(target is not None, "missing active NAS evidence")
+                poll(lambda target=target: open_record(aaa, target), "SQL session correlation", 15)
+                require(
+                    shaper(fixture, target) == current_rate(aaa.db, sub),
+                    "PPP subscriber profile did not reach the NAS",
+                )
+                fixture.disconnect(sub)
             results["A01"] = "PASS"
             case = "A02"
-            auth_cases(aaa, fixture, directory, sub)
-            unavailable_cases(aaa, fixture, sub)
+            for sub in suspended:
+                negative(directory / f"suspended-{sub}", fixture, sub, "suspended")
+            by_nas = {fixture.book["subscribers"][sub]["home"]: sub for sub in active}
+            for node, sub in by_nas.items():
+                nas_directory = directory / node
+                nas_directory.mkdir(mode=0o700)
+                auth_cases(aaa, fixture, nas_directory, sub)
+                unavailable_cases(aaa, fixture, sub, nas_directory)
             results["A02"] = "PASS"
             case = "A04"
-            persistence_cases(aaa, fixture, sub)
+            for sub in by_nas.values():
+                persistence_cases(aaa, fixture, sub)
         elif suite == "accounting":
-            account_cases(aaa, fixture, sub)
+            for sub in active:
+                account_cases(aaa, fixture, sub)
         else:
-            dynamic_cases(aaa, fixture, sub)
+            for sub in active:
+                sub_directory = directory / sub
+                sub_directory.mkdir(mode=0o700)
+                dynamic_cases(aaa, fixture, sub_directory, sub)
         results[case] = "PASS"
     except Exception:
         results[case] = "FAIL"

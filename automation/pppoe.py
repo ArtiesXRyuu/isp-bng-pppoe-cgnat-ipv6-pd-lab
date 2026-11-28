@@ -379,6 +379,14 @@ class Fixture:
         require(not found - wanted, f"{bng}: unexpected PPPoE listener")
         return found == wanted and self.started(bng)
 
+    def refresh_credential(self, sub):
+        meta = self.state()
+        circuit = self.book["subscribers"][sub]
+        password = self.aaa.db.credential(sub)
+        path = "/etc/ppp/pap-secrets" if meta["pap"] else SECRET_PATH
+        ac = self.book["bngs"][circuit["home"]]["ac"]
+        private_file(self.execute, self.rows[circuit["cpe"]], path, f"{sub} {ac} {password} *\\n")
+
     def connect(self, sub, *, once=False, service=SERVICE, user=None, expected=True, refresh=True):
         meta = self.state()
         circuit = self.book["subscribers"][sub]
@@ -386,12 +394,7 @@ class Fixture:
         require(not self.started(node), f"{sub}: pppd is already running")
         self.stop(node)
         if refresh:
-            password = self.aaa.db.credential(sub)
-            path = "/etc/ppp/pap-secrets" if meta["pap"] else SECRET_PATH
-            access_concentrator = self.book["bngs"][circuit["home"]]["ac"]
-            private_file(
-                self.execute, self.rows[node], path, f"{sub} {access_concentrator} {password} *\n"
-            )
+            self.refresh_credential(sub)
         token = secrets.token_hex(12)
         private_file(self.execute, self.rows[node], f"{RUN_DIR}/generation", token + "\n")
         config = cpe_config(

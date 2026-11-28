@@ -1,8 +1,10 @@
 --- a/accel-pppd/radius/radius.c
 +++ b/accel-pppd/radius/radius.c
-@@ -62,0 +63 @@
+@@ -13,0 +14 @@
++#include "cli.h"
+@@ -62,0 +64 @@
 +int conf_lab_strict_reply;
-@@ -490,0 +492,80 @@
+@@ -490,0 +493,82 @@
 +int rad_lab_rate_valid(struct rad_attr_t *attr)
 +{
 +	unsigned int down, up;
@@ -32,18 +34,20 @@
 +	struct rad_attr_t *attr;
 +	unsigned int seen = 0;
 +	unsigned int flag;
++	unsigned int parsed_len = 20;
 +
 +	list_for_each_entry(attr, &reply->attrs, entry) {
 +		if (attr->vendor)
 +			return 0;
++		parsed_len += attr->len + 2;
 +		switch (attr->attr->id) {
 +		case Service_Type:
-+			if (attr->val.integer != Service_Type_Framed_User)
++			if (attr->len != 4 || attr->val.integer != Service_Type_Framed_User)
 +				return 0;
 +			flag = 1;
 +			break;
 +		case Framed_Protocol:
-+			if (attr->val.integer != Framed_Protocol_PPP)
++			if (attr->len != 4 || attr->val.integer != Framed_Protocol_PPP)
 +				return 0;
 +			flag = 2;
 +			break;
@@ -53,7 +57,7 @@
 +			flag = 4;
 +			break;
 +		case Acct_Interim_Interval:
-+			if (attr->val.integer != 60)
++			if (attr->len != 4 || attr->val.integer != 60)
 +				return 0;
 +			flag = 8;
 +			break;
@@ -80,19 +84,42 @@
 +		seen |= flag;
 +	}
 +
-+	return seen == 127;
++	return seen == 127 && parsed_len == reply->len;
 +}
 +
-@@ -501,0 +583,5 @@
+@@ -501,0 +586,5 @@
 +	if (conf_lab_strict_reply && !lab_reply_valid(req->reply)) {
 +		log_ppp_warn("radius: Access-Accept violates the configured lab reply policy\n");
 +		return -1;
 +	}
 +
-@@ -1370,0 +1457,3 @@
-+
+@@ -1371,0 +1461,3 @@
 +	opt = conf_get_opt("radius", "lab-strict-reply");
 +	conf_lab_strict_reply = opt && atoi(opt) == 1;
++
+@@ -1386,0 +1479,18 @@
++static void print_radius_class(struct ap_session *ses, char *buf)
++{
++	struct radius_pd_t *rpd = find_pd(ses);
++	static const char hex[] = "0123456789abcdef";
++	const uint8_t *value;
++	unsigned int i;
++
++	if (!rpd || ses->state != AP_STATE_ACTIVE
++	    || rpd->attr_class_len != 16 || !rpd->attr_class)
++		return;
++	value = rpd->attr_class;
++	for (i = 0; i < 16; i++) {
++		buf[i * 2] = hex[value[i] >> 4];
++		buf[i * 2 + 1] = hex[value[i] & 15];
++	}
++	buf[32] = 0;
++}
++
+@@ -1420,0 +1531,3 @@
++
++	if (conf_lab_strict_reply)
++		cli_show_ses_register("radius-class", "RADIUS admission Class", print_radius_class);
 --- a/accel-pppd/radius/req.c
 +++ b/accel-pppd/radius/req.c
 @@ -8,0 +9 @@
@@ -143,41 +170,124 @@
 +		        && verify_access_message_authenticator(req, pack))) {
 --- a/accel-pppd/radius/dm_coa.c
 +++ b/accel-pppd/radius/dm_coa.c
-@@ -245,0 +246,28 @@
-+/* This deployment supports only profile changes against an existing
-+ * identity. Reject unrecognized CoA attributes before invoking handlers. */
-+static int lab_coa_valid(struct rad_packet_t *pack)
+@@ -13,0 +14 @@
++#include <openssl/crypto.h>
+@@ -48 +49 @@
+-	return memcmp(RA, pack->buf + 4, 16);
++	return CRYPTO_memcmp(RA, pack->buf + 4, 16);
+@@ -245,0 +247,94 @@
++/* Stage 05 uses one session credential and one short replay window for
++ * both Disconnect and CoA. Unknown wire attributes must not disappear
++ * from validation when the dictionary parser skips them. */
++static int lab_dae_valid(struct rad_packet_t *pack, struct rad_attr_t **class)
 +{
 +	struct rad_attr_t *attr;
-+	unsigned int rates = 0;
++	unsigned int seen = 0, flag, parsed_len = 20;
++	int64_t skew;
 +
 +	list_for_each_entry(attr, &pack->attrs, entry) {
 +		if (attr->vendor)
 +			return 0;
++		parsed_len += attr->len + 2;
 +		switch (attr->attr->id) {
-+		case NAS_Identifier:
++		case NAS_Identifier: flag = 1; break;
 +		case NAS_IP_Address:
-+		case User_Name:
-+		case Acct_Session_Id:
++			if (attr->len != 4 || !attr->val.ipaddr)
++				return 0;
++			flag = 2;
++			break;
++		case User_Name: flag = 4; break;
++		case Acct_Session_Id: flag = 8; break;
 +		case Framed_IP_Address:
++			if (attr->len != 4 || !attr->val.ipaddr || attr->val.ipaddr == htonl(0xfffffffe))
++				return 0;
++			flag = 16;
++			break;
++		case Class:
++			if (attr->len != 16)
++				return 0;
++			*class = attr;
++			flag = 32;
++			break;
++		case Event_Timestamp:
++			if (attr->len != 4)
++				return 0;
++			skew = (int64_t)(uint32_t)attr->val.integer - time(NULL);
++			if (skew < -30 || skew > 30)
++				return 0;
++			flag = 64;
 +			break;
 +		case Filter_Id:
-+			if (++rates != 1 || !rad_lab_rate_valid(attr))
++			if (pack->code != CODE_COA_REQUEST || !rad_lab_rate_valid(attr))
 +				return 0;
++			flag = 128;
 +			break;
 +		default:
 +			return 0;
 +		}
++		if ((flag == 1 || flag == 4 || flag == 8) &&
++		    (!attr->len || attr->len != strlen(attr->val.string)))
++			return 0;
++		if (seen & flag)
++			return 0;
++		seen |= flag;
 +	}
-+	return rates == 1;
++	return parsed_len == pack->len && seen == (pack->code == CODE_COA_REQUEST ? 255 : 127);
 +}
 +
-@@ -286,0 +315,5 @@
++/* Called from the single listener context after validation and before
++ * enqueueing. Do not evict a still-live entry to accept another action. */
++static int lab_dae_seen(struct rad_packet_t *pack)
++{
++	static struct {
++		time_t expires;
++		uint8_t authenticator[16];
++	} entries[256];
++	struct timespec now;
++	int i, slot = -1;
++
++	if (clock_gettime(CLOCK_MONOTONIC, &now))
++		return 1;
++	for (i = 0; i < 256; i++) {
++		if (entries[i].expires <= now.tv_sec) {
++			if (slot < 0)
++				slot = i;
++		} else if (!CRYPTO_memcmp(entries[i].authenticator, pack->buf + 4, 16)) {
++			return 1;
++		}
++	}
++	if (slot < 0)
++		return 1;
++	entries[slot].expires = now.tv_sec + 61;
++	memcpy(entries[slot].authenticator, pack->buf + 4, 16);
++	return 0;
++}
++
++static int lab_dae_targets_session(struct radius_pd_t *rpd, struct rad_attr_t *class)
++{
++	return rpd->ses->state == AP_STATE_ACTIVE && rpd->ses->ipv4
++	    && rpd->attr_class_len == 16 && rpd->attr_class && class
++	    && !CRYPTO_memcmp(rpd->attr_class, class->val.octets, 16);
++}
++
+@@ -249,0 +345 @@
++	struct rad_attr_t *class;
+@@ -289,0 +386,6 @@
++		class = NULL;
++		if (conf_lab_strict_reply && !lab_dae_valid(pack, &class)) {
++			err_code = 407;
 +			goto out_err;
 +		}
 +
-+		if (conf_lab_strict_reply && pack->code == CODE_COA_REQUEST && !lab_coa_valid(pack)) {
-+			err_code = 401;
+@@ -297 +399,7 @@
+-		if (rpd->dm_coa_req) {
++		if (conf_lab_strict_reply && !lab_dae_targets_session(rpd, class)) {
++			pthread_mutex_unlock(&rpd->lock);
++			err_code = 503;
++			goto out_err;
++		}
++
++		if (rpd->dm_coa_req || (conf_lab_strict_reply && lab_dae_seen(pack))) {
 --- a/accel-pppd/radius/radius_p.h
 +++ b/accel-pppd/radius/radius_p.h
 @@ -206,0 +207,3 @@

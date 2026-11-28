@@ -3,6 +3,7 @@
 import csv
 import hashlib
 import io
+import json
 import re
 import secrets
 
@@ -197,6 +198,53 @@ class Database:
             + "SELECT s.effective_status FROM subscriber_status s JOIN target USING (username);",
             "isp_provision",
         )
+
+    def subscriber(self, username):
+        data = copy_parameters("target", "username text", [(username,)])
+        result = self.psql(
+            data + "SELECT row_to_json(s) FROM subscriber_status s JOIN target USING (username);",
+            "isp_provision",
+        )
+        if not result:
+            raise LabError("unknown subscriber")
+        return json.loads(result)
+
+    def pending(self, username, kind):
+        data = copy_parameters("target", "username text, kind text", [(username, kind)])
+        result = self.psql(
+            data + "SELECT row_to_json(a) FROM subscriber_runtime_actions a "
+            "JOIN target USING (username, kind) WHERE state = 'pending';",
+            "isp_provision",
+        )
+        return json.loads(result) if result else None
+
+    def update_action(self, action, outcome, *, finished=False, token=None):
+        data = copy_parameters(
+            "target",
+            "username text, kind text, generation uuid, state text, outcome text, token text",
+            [
+                (
+                    action["username"],
+                    action["kind"],
+                    action["generation"],
+                    "completed" if finished else "pending",
+                    outcome,
+                    token,
+                )
+            ],
+        )
+        result = self.psql(
+            data + "UPDATE subscriber_runtime_actions a SET state = t.state, outcome = t.outcome, "
+            "target_class = COALESCE(a.target_class, t.token), updated_at = clock_timestamp() "
+            "FROM target t WHERE (a.username, a.kind, a.generation) = "
+            "(t.username, t.kind, t.generation) AND a.state = 'pending' "
+            "AND (t.token IS NULL OR a.target_class IS NULL OR a.target_class = t.token) "
+            "RETURNING 1;",
+            "isp_provision",
+        )
+        if result != "1":
+            raise LabError("runtime action changed before reconciliation")
+        return outcome
 
     def credential(self, username):
         query = copy_parameters("target", "username text", [(username,)])
