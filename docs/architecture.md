@@ -97,3 +97,12 @@ Accel-PPP listens on the Stage 03 home terminals. The CPE initiates from
 its unnumbered WAN interface and obtains an IPv4 point-to-point assignment
 through IPCP. Authorized session state opens a peer-only CPE forwarding and
 NAT path. See the [PPPoE contract](protocols/pppoe.md).
+
+## Stage 05 control plane
+
+AAA-01 terminates authentication and accounting from the two BNGs and
+uses DB-01 for SQL authorization and subscriber records. The management
+network carries these exchanges and Dynamic Authorization. The existing
+access VLANs, IPv4 pools, LAB forwarding boundaries, and topology profiles
+remain authoritative for physical subscriber access. See the [AAA port
+matrix](operations/aaa.md) and [accounting contract](operations/accounting.md).

@@ -17,8 +17,10 @@ from automation.render_pppoe import (
     render,
     validate_pool,
 )
+from automation.render_radius import aaa_plan
 from automation.runtime import LabError
 from automation.stage02 import ROOT
+from automation.subscriber_manager.database import seed_sql
 
 CLIENT = "02:00:00:01:00:01"
 SERVER = "02:00:00:02:00:01"
@@ -50,7 +52,9 @@ def test_render_is_secret_free_and_home_only(inventory, profile, count):
             line.split("=", 1)[1] for line in cfg.splitlines() if line.startswith("interface=")
         ] == homes
         assert "single-session=deny" in cfg and "auth_pap" not in cfg and "auth_chap_md5" in cfg
-        assert "127.0.0.1:2001" in cfg and "radius" not in cfg
+        assert "127.0.0.1:2001" in cfg
+        assert "\n[radius]\n" in cfg and "chap-secrets" not in cfg
+        assert "@INSTANCE_RADIUS@" in cfg and "@INSTANCE_DAE@" in cfg
         assert f"max-sessions={len(homes)}" in cfg
     for row in plan["subscribers"].values():
         peer = files[f"cpe/{row['cpe']}.peer"]
@@ -77,15 +81,16 @@ def test_pools_and_exhaustion_fixture(inventory, smoke):
 
 
 def test_credentials_do_not_modify_policy_or_accept_unknown(inventory):
-    full = pppoe_plan("full", inventory)
-    normal, capacity = pppoe.credentials(full), pppoe.credentials(full, True)
-    assert set(normal) == set(capacity) - {"SUB-006"}
-    assert "UNKNOWN-FIXTURE" not in normal
-    assert full["subscribers"]["SUB-006"]["account_status"] == "suspended"
-    assert len(set(capacity.values())) == 6 and normal != pppoe.credentials(full)
-    lines = pppoe.bng_secret_text(full, "bng-02", normal).splitlines()
-    assert {row.split()[0] for row in lines} == {"SUB-004", "SUB-005"}
-    assert all(len(row.split()) == 3 and row.split()[2] == "*" for row in lines)
+    full = aaa_plan("full", inventory)
+    statuses = {name: status for name, status, _ in full["subscribers"]}
+    assert statuses["SUB-006"] == "suspended"
+    assert statuses["SUB-007"] == "suspended"
+    assert "UNKNOWN-FIXTURE" not in statuses
+    assert len(full["circuits"]) == 6
+    assert {row[0] for row in full["circuits"]} == {f"SUB-{i:03}" for i in range(1, 7)}
+    first, second = seed_sql(full), seed_sql(full)
+    assert first != second
+    assert "ON CONFLICT DO NOTHING" in first and "DELETE FROM radacct" not in first
 
 
 def test_private_file_via_stdin_and_mode(tmp_path):
@@ -105,14 +110,19 @@ def test_private_file_via_stdin_and_mode(tmp_path):
 def test_requires_separate_fixture_authorization():
     args = SimpleNamespace(
         local_auth=False,
+        aaa=False,
         full_fixture=False,
         capacity_fixture=False,
         pap_test=False,
         pool_test=False,
     )
-    with pytest.raises(LabError, match="--local-auth"):
+    with pytest.raises(LabError, match="--aaa"):
         pppoe.authorize("smoke", args)
     args.local_auth = True
+    with pytest.raises(LabError, match="removed"):
+        pppoe.authorize("smoke", args)
+    args.local_auth = False
+    args.aaa = True
     pppoe.authorize("smoke", args)
     with pytest.raises(LabError, match="full-fixture"):
         pppoe.authorize("full", args)
@@ -321,7 +331,9 @@ def test_discovery_rejects_missing_pads_and_wrong_ac(discovery_frames):
 
 def test_acceptance_never_marks_pass_after_daemon_failure(tmp_path, monkeypatch, smoke):
     fixture = SimpleNamespace(
-        book=smoke, state=lambda: {"capacity": False, "pap": False, "pool_test": False}
+        book=smoke,
+        state=lambda: {"capacity": False, "pap": False, "pool_test": False},
+        aaa=SimpleNamespace(db=SimpleNamespace(subscriber_state=lambda _: "active")),
     )
 
     def unavailable(*args, **kwargs):
@@ -342,7 +354,15 @@ def test_setup_failure_stops_started_workers_in_owned_fixture(tmp_path, monkeypa
         calls.append((row["Id"], args, "input_text" in kwargs))
         return SimpleNamespace(returncode=0)
 
-    fixture = pppoe.Fixture(tmp_path, "smoke", {"bng-01": {"Id": "owned"}}, execute, None)
+    state = tmp_path / "aaa.json"
+    state.write_text('{"pap": false}')
+    aaa = SimpleNamespace(
+        state=state,
+        status=lambda: {"ready": True},
+        set_capacity=lambda _: None,
+        bng_material=lambda _: ("ephemeral-radius", "ephemeral-dae"),
+    )
+    fixture = pppoe.Fixture(tmp_path, "smoke", {"bng-01": {"Id": "owned"}}, execute, None, aaa=aaa)
     monkeypatch.setattr(fixture, "probe", lambda: None)
 
     def unavailable(*args):
@@ -350,7 +370,12 @@ def test_setup_failure_stops_started_workers_in_owned_fixture(tmp_path, monkeypa
 
     monkeypatch.setattr(fixture, "start", unavailable)
     args = SimpleNamespace(
-        local_auth=True, full_fixture=False, capacity_fixture=False, pap_test=False, pool_test=False
+        aaa=True,
+        local_auth=False,
+        full_fixture=False,
+        capacity_fixture=False,
+        pap_test=False,
+        pool_test=False,
     )
     with pytest.raises(LabError, match="daemon startup failed"):
         fixture.setup(args)
@@ -568,6 +593,7 @@ def test_status_keeps_other_bng_and_checks_expected_clients(smoke):
     fixture = SimpleNamespace(
         book=book,
         state=lambda: {"capacity": False},
+        aaa=SimpleNamespace(db=SimpleNamespace(subscriber_state=lambda _: "active")),
         listeners_ready=lambda node: node == "bng-01",
         sessions=lambda bngs: [session] if bngs == ("bng-01",) else [],
         started=lambda node: node == "cpe-01",

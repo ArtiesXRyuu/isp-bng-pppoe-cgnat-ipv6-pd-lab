@@ -1,0 +1,24 @@
+sql {
+    dialect = "postgresql"
+    driver = "rlm_sql_postgresql"
+    server = "$db"
+    port = 5432
+    login = "isp_radius"
+    password = "$sql_password"
+    radius_db = "isp_aaa"
+    read_clients = no
+    read_groups = no
+    read_profiles = no
+    sql_user_name = "%{User-Name}"
+    authorize_check_query = "SELECT id, username, attribute, value, op FROM radcheck WHERE username = '%{SQL-User-Name}' AND attribute = 'Cleartext-Password' AND op = ':='"
+    authorize_reply_query = "SELECT 0, '', '', '', '' WHERE false"
+    pool {
+        start = 1
+        min = 0
+        max = 4
+        spare = 1
+        retry_delay = 2
+        lifetime = 0
+        idle_timeout = 60
+    }
+}

@@ -19,7 +19,7 @@ ICMP_PAYLOAD = PPP_IP_MTU - 28
 RUN_DIR = "/run/isp-pppoe"
 BNG_BINARY = "/opt/accel-ppp/sbin/accel-pppd"
 MODULE_DIR = "/opt/accel-ppp/lib/accel-ppp"
-MODULES = ("log_file", "pppoe", "auth_chap_md5", "auth_pap", "chap-secrets", "ippool")
+MODULES = ("log_file", "pppoe", "auth_chap_md5", "auth_pap", "radius", "shaper", "ippool")
 
 
 def template(name, **values):
@@ -39,6 +39,7 @@ def validate_pool(pool):
 def pppoe_plan(profile, inventory):
     access = make_access_plan(profile, inventory)
     by_id = {s["id"]: s for s in inventory["subscribers"]}
+    addresses = {row["id"].lower(): row["management_ip"] for row in inventory["nodes"]}
     pools = {p["bng"].lower(): p for p in inventory["pools"]["per_bng"]}
     subscribers = {}
     bngs = {}
@@ -49,6 +50,8 @@ def pppoe_plan(profile, inventory):
             raise InventoryError(f"{name}: insufficient IPCP pool capacity")
         bngs[name] = {
             "ac": f"isp-{name}",
+            "address": addresses[name],
+            "aaa": addresses["aaa-01"],
             "peer": str(peer),
             "start": str(start),
             "end": str(end),
@@ -81,7 +84,9 @@ def pppoe_plan(profile, inventory):
     return {"profile": profile, "bngs": bngs, "subscribers": subscribers}
 
 
-def bng_config(bng, pap=False, pool_cap=None):
+def bng_config(
+    bng, pap=False, pool_cap=None, *, radius_key="@INSTANCE_RADIUS@", dae_key="@INSTANCE_DAE@"
+):
     tail = bng["end"] if pool_cap is None else str(IPv4Address(bng["start"]) + pool_cap - 1)
     if not IPv4Address(bng["start"]) <= IPv4Address(tail) <= IPv4Address(bng["end"]):
         raise InventoryError("test pool exceeds the inventory range")
@@ -96,6 +101,10 @@ def bng_config(bng, pap=False, pool_cap=None):
         peer=bng["peer"],
         interfaces="\n".join(f"interface={name}" for name in bng["interfaces"].values()),
         range=f"{bng['start']}-{tail.rsplit('.', 1)[1]}",
+        address=bng["address"],
+        aaa=bng["aaa"],
+        radius_key=radius_key,
+        dae_key=dae_key,
     )
 
 

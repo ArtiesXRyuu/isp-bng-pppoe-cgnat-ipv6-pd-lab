@@ -1,0 +1,273 @@
+"""Opt-in SQL integration on an unprivileged, temporary PostgreSQL 16 server."""
+
+import os
+
+import pytest
+
+from automation.ipam.validate import load_inventory
+from automation.render_radius import aaa_plan
+from automation.subscriber_manager.cli import provision_sql
+from automation.subscriber_manager.database import (
+    migration_sql,
+    migrations,
+    seed_sql,
+)
+
+PG_BIN = os.getenv("ISP_AAA_TEST_PG_BIN")
+pytestmark = pytest.mark.skipif(PG_BIN is None, reason="requires explicit userspace PostgreSQL")
+
+
+@pytest.fixture
+def sql(pg_cluster):
+    with pg_cluster() as cluster:
+        yield cluster.sql
+
+
+def test_migration_seed_policy_accounting_and_grants(sql):
+    records = migrations()
+    migration = migration_sql(records)
+    book = aaa_plan("full", load_inventory())
+    sql(migration, role="isp_owner")
+    sql(migration, role="isp_owner")
+    sql(seed_sql(book), role="isp_owner")
+    credential = "SELECT value FROM radcheck WHERE username='SUB-001';"
+    original = sql(credential, role="isp_owner")
+    sql(provision_sql("plan", "SUB-001", "userspace-test", "premium"), role="isp_provision")
+    sql(seed_sql(book), role="isp_owner")
+    assert sql(credential, role="isp_owner") == original
+    assert sql("SELECT count(*) FROM provisioning_events;", role="isp_owner") == "1"
+    for role in ("isp_provision", "isp_report"):
+        assert sql(credential, role=role, allow_failed=True) != 0
+    assert sql("DELETE FROM subscribers;", role="isp_radius", allow_failed=True) != 0
+
+    _, nas, ip, terminal, mac, local, _ = book["circuits"][0]
+    principal = f"'SUB-001','{ip}','{nas}','{ip}','{terminal}','{mac}'"
+    query = f"SELECT rate FROM radius_authorized({principal});"
+    assert sql(query, role="isp_radius") == "250000/50000"
+    assert sql(query.replace(terminal, "s2001c102"), role="isp_radius") == ""
+    assert sql(query.replace(nas, "isp-bng-02"), role="isp_radius") == ""
+    policy = sql(
+        f"SELECT version || ':' || rate FROM radius_policy({principal});", role="isp_radius"
+    )
+    statement = f"SELECT radius_admit_checked({principal},'fedcba01','{policy}');"
+    admitted = sql(statement, role="isp_radius")
+    token, rate = admitted.split(":")
+    assert rate == "250000/50000"
+    assert sql(statement, role="isp_radius") == admitted
+    start = sql("SELECT date_trunc('second', clock_timestamp() - interval '60 seconds');")
+    sql(
+        f"UPDATE radius_admissions SET accepted_at = '{start}' WHERE token = '{token}';",
+        role="isp_owner",
+    )
+
+    def account(event, address=local, seconds=0, octets=0):
+        return sql(
+            f"SELECT radius_account('{event}','{token}','SUB-001','{ip}','{nas}',"
+            f"'{terminal}','{mac}','fedcba01','{address}','{start}'::timestamptz"
+            f"+interval '{seconds} seconds',{seconds if event != 'Start' else 0},"
+            f"{octets},{octets},'User-Request','ppp0');",
+            role="isp_radius",
+        )
+
+    assert account("Start", address="100.64.0.1") == "0"
+    assert account("Start") == account("Start") == "1"
+    assert account("Interim-Update", address="100.64.0.11", seconds=5) == "0"
+    assert account("Interim-Update", seconds=20, octets=2**32 + 100) == "1"
+    assert account("Stop", seconds=-1) == "0"
+    assert account("Stop", seconds=25, octets=2**32 + 200) == "1"
+    assert account("Interim-Update", seconds=15, octets=2**32 + 999) == "1"
+    assert account("Stop", seconds=35, octets=2**32 + 300) == "0"
+    assert account("Stop", seconds=25, octets=2**32 + 200) == "1"
+    assert account("Start", seconds=26) == "0"
+    assert (
+        sql(
+            "SELECT count(*), max(acctinputoctets), "
+            "bool_and(acctstoptime IS NOT NULL) FROM radacct;",
+            role="isp_provision",
+        )
+        == f"1|{2**32 + 200}|t"
+    )
+    lookup = f"SELECT result FROM lookup_ipv4_allocation('{local}', '{{}}');"
+    assert sql(lookup.format(start), role="isp_report") == "unique-verified-match"
+    assert sql(lookup.format("2000-01-01"), role="isp_report") == "no-match"
+
+    name, _, source = records[1]
+    corrupted = [records[0], (name, "0" * 64, source), *records[2:]]
+    assert sql(migration_sql(corrupted), role="isp_owner", allow_failed=True) != 0
+    failed = [*records, ("999_test", "1" * 64, "CREATE TABLE doomed (id int); SELECT 1/0;")]
+    assert sql(migration_sql(failed), role="isp_owner", allow_failed=True) != 0
+    assert sql("SELECT to_regclass('doomed') IS NULL;", role="isp_owner") == "t"
+
+
+def test_concurrent_policy_and_durable_operations(sql):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from automation.subscriber_manager.database import private_key
+
+    sql(migration_sql(migrations()), role="isp_owner")
+    book = aaa_plan("full", load_inventory())
+    sql(seed_sql(book), role="isp_owner")
+    _, nas, ip, terminal, mac, *_ = book["circuits"][0]
+    principal = f"'SUB-001','{ip}','{nas}','{ip}','{terminal}','{mac}'"
+    policy = f"SELECT version || ':' || rate FROM radius_policy({principal});"
+    snapshot = sql(policy, role="isp_radius")
+    credential = private_key()
+    mutations = [
+        provision_sql("plan", "SUB-001", "operator-one", "premium"),
+        provision_sql("reset-password", "SUB-001", "operator-two", credential=credential),
+    ]
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(lambda query: sql(query, role="isp_provision"), mutations))
+    assert (
+        sql(f"SELECT radius_admit_checked({principal},'a012','{snapshot}');", role="isp_radius")
+        == ""
+    )
+    latest = sql(policy, role="isp_radius")
+    assert latest.endswith(":250000/50000")
+    assert (
+        sql(f"SELECT radius_admit_checked({principal},'a012','{latest}', true);", role="isp_radius")
+        == "diagnostic:250000/50000"
+    )
+    assert sql("SELECT count(*) FROM radius_admissions;") == "0"
+    assert sql("SELECT count(*) FROM provisioning_events;") == "2"
+    state = "SELECT kind, state FROM subscriber_runtime_actions ORDER BY kind;"
+    assert sql(state, role="isp_report") == "credential-refresh|pending"
+    sql(provision_sql("suspend", "SUB-001", "operator-one"), role="isp_provision")
+    assert sql(state, role="isp_report") == "credential-refresh|pending\ndisconnect|pending"
+    assert (
+        sql(f"SELECT radius_admit_checked({principal},'a012','{latest}');", role="isp_radius") == ""
+    )
+    assert (
+        sql(
+            provision_sql("activate", "SUB-099", "operator-one"),
+            role="isp_provision",
+            allow_failed=True,
+        )
+        != 0
+    )
+    assert (
+        sql(
+            provision_sql("add", "SUB-001", "operator-one", "basic", private_key()),
+            role="isp_provision",
+            allow_failed=True,
+        )
+        != 0
+    )
+    assert sql("SELECT count(*) FROM provisioning_events;") == "3"
+    assert sql("SELECT value FROM radcheck WHERE username='SUB-001';") == credential
+    sql(provision_sql("activate", "SUB-001", "operator-one"), role="isp_provision")
+    assert sql(state, role="isp_report") == "credential-refresh|pending\ndisconnect|cancelled"
+
+    latest = sql(policy, role="isp_radius")
+    sql(
+        "UPDATE subscriber_circuits SET terminal='s2001c103' WHERE username='SUB-001';",
+        allow_failed=True,
+    )  # Existing terminal ownership remains exclusive.
+    assert sql(policy, role="isp_radius") == latest
+    sql("DELETE FROM subscriber_circuits WHERE username='SUB-001';")
+    assert (
+        sql(f"SELECT radius_admit_checked({principal},'a012','{latest}');", role="isp_radius") == ""
+    )
+
+
+def test_ipv4_reuse_overlap_and_missing_values(sql):
+    sql(migration_sql(migrations()), role="isp_owner")
+    book = aaa_plan("smoke", load_inventory())
+    sql(seed_sql(book), role="isp_owner")
+    start = sql("SELECT date_trunc('second', clock_timestamp() - interval '180 seconds');")
+
+    def time_at(seconds):
+        return f"'{start}'::timestamptz + interval '{seconds} seconds'"
+
+    address = book["circuits"][0][5]
+
+    def session(index, sid, admitted):
+        account, nas, source, terminal, mac, *_ = book["circuits"][index]
+        context = f"'{account}','{source}','{nas}','{source}','{terminal}','{mac}'"
+        policy = sql(f"SELECT version || ':' || rate FROM radius_policy({context});")
+        token = sql(f"SELECT radius_admit_checked({context},'{sid}','{policy}');").split(":")[0]
+        sql(f"UPDATE radius_admissions SET accepted_at={time_at(admitted)} WHERE token='{token}';")
+
+        def record(kind, seconds, duration=0, *, dynamic_address=address, counter=100):
+            return sql(
+                f"SELECT radius_account({kind},'{token}','{account}','{source}','{nas}',"
+                f"'{terminal}','{mac}','{sid}',{dynamic_address},"
+                f"{time_at(seconds) if seconds is not None else 'NULL'},"
+                f"{duration},{counter},{counter},'User-Request','ppp1');",
+                role="isp_radius",
+            )
+
+        return record
+
+    def lookup(seconds):
+        return sql(
+            f"SELECT result FROM lookup_ipv4_allocation('{address}', {time_at(seconds)});",
+            role="isp_report",
+        )
+
+    quoted_address = f"'{address}'"
+    one = session(0, "1a01", 0)
+    assert one("'Start'", 5, dynamic_address=quoted_address) == "1"
+    assert one("NULL", 6, dynamic_address=quoted_address) == "0"
+    assert one("'Interim-Update'", None, dynamic_address=quoted_address) == "0"
+    assert one("'Interim-Update'", 500, dynamic_address=quoted_address) == "0"
+    assert one("'Interim-Update'", 10, dynamic_address="NULL") == "0"
+    assert lookup(10) == "incomplete-interval"
+    two = session(1, "1a02", 15)
+    assert two("'Start'", 20, dynamic_address=quoted_address) == "1"
+    assert lookup(25) == "conflicting-allocation"
+    assert one("'Stop'", 30, 25, dynamic_address=quoted_address) == "1"
+    assert two("'Stop'", 45, 25, dynamic_address=quoted_address) == "1"
+    assert lookup(25) == "ambiguous-match"
+    assert lookup(35) == "unique-verified-match"
+    assert lookup(46) == "no-match"
+
+    three = session(0, "1a03", 50)
+    assert three("'Stop'", 70, 15, dynamic_address=quoted_address) == "1"
+    assert lookup(60) == "incomplete-interval"
+    assert three("'Start'", 71, dynamic_address=quoted_address) == "0"
+    assert three("'Start'", 55, dynamic_address=quoted_address) == "1"
+    assert lookup(60) == "unique-verified-match"
+
+
+def test_forward_upgrade_preserves_historical_accounting(sql):
+    records = migrations()
+    book = aaa_plan("smoke", load_inventory())
+    sql(migration_sql(records[:2]), role="isp_owner")
+    sql(seed_sql(book), role="isp_owner")
+    user, nas, source, terminal, station, address, _ = book["circuits"][0]
+    principal = f"'{user}','{source}','{nas}','{source}','{terminal}','{station}'"
+    token = sql(f"SELECT radius_admit({principal}, 'd00d');", role="isp_radius")
+    acct = f"'{token}','{user}','{source}','{nas}','{terminal}','{station}','d00d','{address}'"
+    stamp = sql("SELECT date_trunc('second', now());")
+    assert (
+        sql(
+            f"SELECT radius_account('Start',{acct},'{stamp}',0,0,0,'','ppp1');",
+            role="isp_radius",
+        )
+        == "1"
+    )
+    assert (
+        sql(
+            f"SELECT radius_account('Stop',{acct},'{stamp}'::timestamptz "
+            "+ interval '2 seconds',2,20,30,'User-Request','ppp1');",
+            role="isp_radius",
+        )
+        == "1"
+    )
+    before = sql("SELECT acctuniqueid, acctstarttime, acctstoptime, acctinputoctets FROM radacct;")
+    sql(migration_sql(records), role="isp_owner")
+    sql(migration_sql(records), role="isp_owner")
+    assert (
+        sql("SELECT acctuniqueid, acctstarttime, acctstoptime, acctinputoctets FROM radacct;")
+        == before
+    )
+    assert (
+        sql(
+            f"SELECT result FROM lookup_ipv4_allocation('{address}', '{stamp}');", role="isp_report"
+        )
+        == "incomplete-interval"
+    )
+    assert (
+        sql(f"SELECT radius_admit({principal}, 'd00d');", role="isp_radius", allow_failed=True) != 0
+    )

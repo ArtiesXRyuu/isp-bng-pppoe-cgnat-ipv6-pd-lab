@@ -84,11 +84,22 @@ def local_docker_env():
 
 def gate(lock, scope):
     stage = lock["stage02"]
+    if scope == "aaa":
+        stage05 = lock["stage05"]
+        if stage05["packages"]["status"] != "VERIFIED":
+            raise LabError("aaa dependency gate blocked: stage05.packages")
+        if stage05["schema"]["status"] != "VERIFIED" or not HASH.fullmatch(
+            stage05["schema"]["sha256"]
+        ):
+            raise LabError("invalid Stage 05 upstream schema pin")
+        aaa_package_arguments(stage05["packages"], stage["image_packages"])
+        return
     if scope == "release":
         records = {
             "platform": lock["platform"],
             **{f"runtime.{k}": v for k, v in lock["runtime"].items()},
             **{f"stage02.{k}": stage[k] for k in (*IMAGE_KEYS, *HOST_KEYS)},
+            **{f"stage05.{k}": lock["stage05"][k] for k in ("packages", "schema")},
         }
     else:
         keys = {"images": IMAGE_KEYS, "host": HOST_KEYS, "deploy": IMAGE_KEYS}[scope]
@@ -160,6 +171,18 @@ def image_package_arguments(record):
     if accel_shared != arguments["BUILD_PACKAGES"]:
         raise LabError("Accel-PPP package plan conflicts with the shared builder")
     return arguments
+
+
+def aaa_package_arguments(record, base):
+    plans = record.get("resolved", {})
+    common = pinned_packages(base.get("resolved", {}).get("base"), base["common"])
+    args = {}
+    for role in ("aaa", "database", "nas"):
+        plan = plans.get(role)
+        if pinned_packages(plan, base["common"]) != common:
+            raise LabError(f"{role}: Stage 05 package plan conflicts with the base")
+        args[f"{role.upper()}_PACKAGES"] = " ".join(pinned_packages(plan, record[role]))
+    return args
 
 
 def snapshot_arguments(pin):

@@ -21,3 +21,7 @@ namespaces and virtual links. Resolve and verify the Docker Engine,
 host or base image, and toolchain pins relevant to that stage. Verify
 the release lock before starting any runtime profile. The MPLS/SR-MPLS
 handoff remains a documented extension point.
+
+Stage 05 runtime evidence and the dependency blockers are tracked in
+[project status](status.md). The Stage 06 accounting handoff is documented
+in the [RADIUS accounting contract](operations/accounting.md).

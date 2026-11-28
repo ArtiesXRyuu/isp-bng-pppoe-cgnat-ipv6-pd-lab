@@ -1,0 +1,55 @@
+name = radiusd
+prefix = /usr
+sbindir = /usr/sbin
+libdir = /usr/lib/freeradius
+logdir = $directory
+raddbdir = $directory
+run_dir = $directory
+pidfile = $directory/radiusd.pid
+max_request_time = 12
+cleanup_delay = 5
+max_requests = 256
+proxy_requests = no
+log {
+    destination = files
+    file = $directory/radius.log
+    auth = no
+    auth_badpass = no
+    auth_goodpass = no
+}
+security {
+    allow_core_dumps = no
+    max_attributes = 64
+    reject_delay = 0
+}
+thread pool {
+    start_servers = 2
+    max_servers = 4
+    min_spare_servers = 1
+    max_spare_servers = 2
+}
+$$INCLUDE clients.conf
+modules {
+    always ok {
+        rcode = ok
+    }
+    always reject {
+        rcode = reject
+    }
+    always handled {
+        rcode = handled
+    }
+    chap {}
+    $pap_module
+    $$INCLUDE sql.conf
+}
+policy {
+    do_not_respond {
+        update control {
+            Response-Packet-Type := Do-Not-Respond
+        }
+        handled
+    }
+    $$INCLUDE subscriber-authorization
+}
+$$INCLUDE site.conf

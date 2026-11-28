@@ -14,6 +14,7 @@ from tempfile import TemporaryDirectory
 
 from automation.runtime import (
     LabError,
+    aaa_package_arguments,
     docker,
     gate,
     image_package_arguments,
@@ -137,6 +138,7 @@ def scan_image(scanner, family, image_id):
 def build(scan):
     lock = load_lock()
     gate(lock, "images")
+    gate(lock, "aaa")
     docker("info", "--format", "{{.ServerVersion}}")
     stage = lock["stage02"]
     base = stage["ubuntu_image"]
@@ -147,6 +149,7 @@ def build(scan):
         "ACCEL_SHA256": stage["accel_ppp"]["sha256"],
         "ODHCP_SHA256": stage["odhcp6c"]["sha256"],
         **image_package_arguments(stage["image_packages"]),
+        **aaa_package_arguments(lock["stage05"]["packages"], stage["image_packages"]),
     }
     args = [arg for key, value in options.items() for arg in ("--build-arg", f"{key}={value}")]
     GENERATED.mkdir(exist_ok=True)

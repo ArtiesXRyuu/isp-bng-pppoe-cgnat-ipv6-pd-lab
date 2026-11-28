@@ -1,4 +1,4 @@
-# Stage 04 PPPoE contract
+# PPPoE contract
 
 The Stage 03 VLAN map supplies the only allowed Access Concentrator
 listeners. BNG-01 (AC-Name `isp-bng-01`) uses `s2001c101`, `s2001c102`, and
@@ -34,8 +34,9 @@ authentication. PAP remains a separate opt-in smoke fixture.
 ## Accel-PPP and address allocation
 
 This stage builds Accel-PPP commit `d80cdc61e82f7beb578f6c8232644f508ec95bb5`.
-It loads `pppoe`, `log_file`, `auth_chap_md5`, `chap-secrets`, and
-`ippool`. The isolated PAP fixture substitutes `auth_pap`.
+The current BNG loads pppoe, log_file, auth_chap_md5, radius, ippool
+and shaper. The separate PAP fixture substitutes auth_pap and still
+uses the SQL-backed RADIUS policy.
 The source implements the core PPP, LCP, IPCP, CLI, and `single-session=deny`
 options. `ppp.ipv4=require` and `ppp.ipv6=deny` scope the service.
 `accel-cmd` connects to namespace-local 127.0.0.1:2001.
@@ -67,17 +68,7 @@ IPCP address. The BNG terminates peer-local traffic and has forwarding
 off. Management forwarding is blocked. The optional dnsmasq config
 is local-only and is not automatically started.
 
-The pinned `accel-pppd/extra/chap-secrets.c` backend looks up the username
-and secret independently of the inbound terminal. Home-only listeners
-limit which interfaces answer. Duplicate-session denial limits simultaneous
-use of one username. A free username with valid credentials can authenticate
-through another home terminal on the same BNG. The acceptance probe compares
-the real daemon outcome and terminal with packet and interface evidence.
-An inventory mismatch detected by healthcheck is an operational fault.
-
-Stage 05 requires circuit-aware RADIUS authorization using a trusted
-NAS-Port or equivalent terminal identity, mapped to the subscriber's
-allowed circuit. The cutover must remove the local backend, fixture
-credentials, and authorization flags and deny access when AAA is
-unavailable. Stage 06 owns the second NAT and routing handoff. Stage 07
-can enable IPv6CP and PD after its IPv6 policy is present.
+Stage 04 found that the former local chap-secrets backend authorized
+credentials independently of the ingress terminal. Stage 05 requires
+the trusted BNG's Called-Station-Id together with the NAS source and
+identities before authorizing the username. See [AAA operations](../operations/aaa.md).

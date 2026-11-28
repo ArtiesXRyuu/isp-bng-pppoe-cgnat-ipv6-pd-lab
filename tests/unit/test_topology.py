@@ -211,8 +211,9 @@ def test_destroy_without_manifest_is_safe(smoke, tmp_path, monkeypatch):
 def test_readiness_and_isolation(smoke):
     config = topology(smoke)
     nodes = config["topology"]["nodes"]
-    assert nodes["aaa-01"]["labels"]["org.isp-bng-lab.readiness"] == "lifecycle-only"
-    assert service_status("database") == service_status("monitoring") == "lifecycle-only"
+    assert nodes["aaa-01"]["labels"]["org.isp-bng-lab.readiness"] == "aaa-capable"
+    assert service_status("database") == "aaa-capable"
+    assert service_status("monitoring") == "lifecycle-only"
     assert service_status("bng") == "baseline-only"
     rules = firewall_rules(smoke)
     assert "mgmt4_drop" in rules and "mgmt6_drop" in rules

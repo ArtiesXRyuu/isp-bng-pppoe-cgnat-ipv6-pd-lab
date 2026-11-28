@@ -1,0 +1,2 @@
+# Use the installed FreeRADIUS 3.2 standard dictionaries.
+# Filter-Id is the pinned Accel-PPP shaper's integer kbit/s down/up contract.

@@ -94,3 +94,37 @@ six-session capacity run label their results separately. Opt-in smoke
 variants `POOL_TEST=1` and `PAP_TEST=1` exercise the one-address pool and the
 PAP fixture. Default unit checks exercise packet and failure fixtures
 without deploying the lab.
+
+## Stage 05 acceptance
+
+| Case | Required live evidence |
+| --- | --- |
+| A01 | Signed radclient smoke response and actual PPPoE, CHAP, SQL profile and circuit, IPCP and Accounting-Start correlation |
+| A02 | Real reject/discard evidence for incorrect credentials, account, circuit, NAS or secret, and verified absence of PPP admission during dependency loss |
+| A03 | Real Start, Interim-Update and Stop with UTC session identity and bidirectional counters |
+| A04 | Database and FreeRADIUS restart, preserved session and provisioned records, idempotent migrations and seed, and blocked SQL access |
+| A05 | CoA and Disconnect outcomes, NAS shaper checks, post-CoA traffic, CPE cleanup and Accounting-Stop |
+
+The opt-in targets are integration-radius, integration-accounting and
+integration-coa. Use a disposable profile and explicit APPLY=1. SQL
+and FreeRADIUS userspace checks exercise their subsystems separately and
+do not establish PPPoE results.
+
+The userspace PostgreSQL test uses ISP_AAA_TEST_PG_BIN and an unprivileged
+temporary cluster with only a Unix socket. It checks migrations, rollback,
+seed preservation, grants, circuit policy and accounting event ordering
+without a Containerlab deployment.
+
+The final Stage 05 suites read policies from SQL, create a separate evidence
+directory per run, and exercise both smoke accounts or the active full
+profile across both BNGs. The normal full profile also tests suspension
+and the expiring SUB-007 and SUB-008 test bindings. Kernel rate checks and
+Class-bound Disconnect must pass before claiming the associated live case.
+
+Opt-in userspace runs use temporary PostgreSQL 16 and FreeRADIUS 3.x
+processes. The FreeRADIUS suite uses ISP_AAA_TEST_PG_BIN,
+ISP_AAA_TEST_FREERADIUS, and ISP_AAA_TEST_RADCLIENT. The CI job prints
+its exact signed Noble package versions. The offline Accel-PPP harness
+uses ISP_AAA_TEST_ACCEL_ARCHIVE and exercises validators in memory after
+verifying and applying the pinned patch. These suites do not complete
+A01–A05.

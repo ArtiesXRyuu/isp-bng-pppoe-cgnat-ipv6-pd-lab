@@ -150,6 +150,11 @@ def owned_network(plan, instance):
 
 
 def save_state(path, plan, inventory, image_ids, instance):
+    from automation.aaa import database_storage
+
+    storage = database_storage(plan["profile"], instance)
+    storage.mkdir(mode=0o700, parents=True)
+    (storage / "postgres").mkdir(mode=0o711)
     path.mkdir(mode=0o700)
     (path / "inventory.json").write_text(json.dumps(inventory), encoding="utf-8")
     (path / "lab.clab.yml").write_text(dump_yaml(topology(plan, instance)), encoding="utf-8")
@@ -186,6 +191,16 @@ def remove_instance(path, plan, instance, clab_started):
             from automation.pppoe import stop_owned
 
             stop_owned(rows, execute)
+        if (path / "aaa.json").exists() and {"aaa-01", "db-01"} <= rows.keys():
+            from automation.aaa import AAA
+
+            aaa = AAA(path, plan["profile"], instance, rows, execute, docker)
+            if rows["db-01"]["State"]["Running"] and aaa.database_running():
+                aaa.set_capacity(False)
+            if rows["aaa-01"]["State"]["Running"]:
+                aaa.stop_radius()
+            if rows["db-01"]["State"]["Running"]:
+                aaa.stop_db()
         running = [row["Id"] for row in rows.values() if row["State"]["Running"]]
         if running:
             docker("stop", "--timeout", "8", *running, timeout=30)
@@ -279,12 +294,14 @@ def verify_exec_capability(row):
 
 
 def configure(plan, rows):
+    from automation.aaa import firewall_rules as aaa_firewall
+
     wait_for_links(plan, rows)
-    for row in rows.values():
+    for name, row in rows.items():
         verify_exec_capability(row)
         for family in ("-4", "-6"):
             execute(row, "ip", family, "route", "flush", "default", "dev", MANAGEMENT_DEVICE)
-        execute(row, "nft", "-f", "-", input_text=firewall_rules(plan))
+        execute(row, "nft", "-f", "-", input_text=firewall_rules(plan) + aaa_firewall(plan, name))
     for link in plan["links"]:
         for end in link["endpoints"]:
             row, interface = rows[end["node"].lower()], end["interface"]
@@ -307,12 +324,28 @@ def verify_container(row, node, image_ids, plan):
         row["State"]["Running"] and row["Image"] == image_ids[tag],
         f"{name}: container stopped or image ID mismatch",
     )
+    if node["role"] == "database":
+        from automation.aaa import database_storage
+        from automation.subscriber_manager.database import DB_DIR
+
+        source = str(
+            database_storage(plan["profile"], row["Config"]["Labels"][INSTANCE_LABEL]) / "postgres"
+        )
+        mounts = row.get("Mounts") or []
+        mounts_valid = (
+            len(mounts) == 1
+            and mounts[0].get("Type") == "bind"
+            and mounts[0].get("Source") == source
+            and mounts[0].get("Destination") == DB_DIR
+            and mounts[0].get("RW") is True
+        )
+    else:
+        mounts_valid = not host.get("Binds") and not row.get("Mounts")
     require(
         row["Config"]["User"] == "65534:65534"
         and not host["Privileged"]
-        and not host.get("Binds")
+        and mounts_valid
         and not host.get("PortBindings")
-        and not row.get("Mounts")
         and not host.get("PidMode")
         and set(host.get("CapAdd") or []) == {"NET_ADMIN"}
         and set(networks) == {plan["network"]}
@@ -509,11 +542,19 @@ def healthcheck(path, plan, info):
         print("Layer 2 access readiness PASS")
     else:
         print("Stage 03 access state NOT RUN for this existing Stage 02 instance")
+    aaa = None
+    if (path / "aaa.json").exists():
+        from automation.aaa import AAA
+
+        aaa = AAA(path, plan["profile"], info["instance"], rows, execute, docker)
+        aaa_status = aaa.status()
+        print("AAA readiness:", json.dumps(aaa_status))
+        require(aaa_status["ready"], "AAA or database readiness failed")
     fixture = None
     if (path / "pppoe.json").exists():
         from automation.pppoe import Fixture
 
-        fixture = Fixture(path, plan["profile"], rows, execute, docker)
+        fixture = Fixture(path, plan["profile"], rows, execute, docker, aaa=aaa)
     check_isolation(plan, rows, fixture)
     if fixture:
         status = fixture.status()
@@ -521,6 +562,17 @@ def healthcheck(path, plan, info):
             "PPP listeners, CPE processes, negotiation and expected sessions:", json.dumps(status)
         )
         fixture.verify_policy()
+        if aaa:
+            from automation.subscriber_manager.dynamic import live_target, open_record
+
+            for entry in status["sessions"]:
+                target = live_target(fixture, entry["subscriber"])
+                require(
+                    target is not None
+                    and target["sid"] == entry["session_identity"]
+                    and open_record(aaa, target) == target["class"],
+                    "active PPP Class lacks fresh, unambiguous SQL accounting",
+                )
         print("PPP security policy readiness PASS")
         require(
             all(value == "ready" for value in status["bngs"].values()) and not status["errors"],
@@ -538,6 +590,7 @@ def healthcheck(path, plan, info):
 def deploy(path, plan, inventory):
     require(not path.exists(), "deployment record already exists; use healthcheck or destroy")
     gate(load_lock(), "deploy")
+    gate(load_lock(), "aaa")
     require(preflight(plan, probe=True), "preflight blocked deployment")
     image_ids = verify_images(plan)
     instance = uuid.uuid4().hex
@@ -604,6 +657,11 @@ def main():
             "access-validate",
             "capture-l2",
             "test-l2",
+            "configure-aaa",
+            "aaa-status",
+            "db-migrate",
+            "db-seed",
+            "aaa-test",
             "configure-pppoe",
             "pppoe-status",
             "pppoe-connect",
@@ -625,7 +683,13 @@ def main():
     parser.add_argument("--seconds", type=int, default=12, help="capture activity limit")
     parser.add_argument("--ready-timeout", type=int, default=8, help="capture startup limit")
     parser.add_argument("--count", type=int, default=128, help="maximum captured packets")
-    parser.add_argument("--local-auth", action="store_true")
+    parser.add_argument("--local-auth", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--aaa", action="store_true", help="authorize the SQL-backed lab PPP fixture"
+    )
+    parser.add_argument(
+        "--aaa-suite", choices=("radius", "accounting", "dynamic"), default="radius"
+    )
     parser.add_argument("--full-fixture", action="store_true")
     parser.add_argument("--capacity-fixture", action="store_true")
     parser.add_argument("--pap-test", action="store_true")
@@ -640,6 +704,10 @@ def main():
         "configure-access",
         "capture-l2",
         "test-l2",
+        "configure-aaa",
+        "db-migrate",
+        "db-seed",
+        "aaa-test",
         "configure-pppoe",
         "pppoe-connect",
         "pppoe-disconnect",
@@ -652,6 +720,7 @@ def main():
     if any(
         (
             args.local_auth,
+            args.aaa,
             args.full_fixture,
             args.capacity_fixture,
             args.pap_test,
@@ -659,8 +728,21 @@ def main():
             args.connect_all,
         )
     ):
-        if args.action != "configure-pppoe":
+        if args.action != "configure-pppoe" and not (
+            args.action == "configure-aaa"
+            and args.pap_test
+            and not (
+                args.aaa
+                or args.local_auth
+                or args.full_fixture
+                or args.capacity_fixture
+                or args.pool_test
+                or args.connect_all
+            )
+        ):
             parser.error("fixture authorization flags require configure-pppoe")
+    if args.action == "configure-aaa" and args.pap_test and args.profile != "smoke":
+        parser.error("PAP requires the separate smoke AAA fixture")
     if args.retain_raw and args.action != "pppoe-capture":
         parser.error("--retain-raw requires pppoe-capture")
     if (
@@ -694,7 +776,42 @@ def main():
                     explicit_destroy(path, plan, args.instance)
                 else:
                     saved_plan, info = load_state(path, args.profile)
-                    if args.action.startswith("pppoe-") or args.action == "configure-pppoe":
+                    if args.action in {
+                        "configure-aaa",
+                        "aaa-status",
+                        "db-migrate",
+                        "db-seed",
+                        "aaa-test",
+                    }:
+                        from automation.aaa import AAA
+
+                        _, rows = validate_access_state(path, saved_plan, info)
+                        aaa = AAA(path, args.profile, info["instance"], rows, execute, docker)
+                        if args.action == "configure-aaa":
+                            require(
+                                verify_images(saved_plan) == info["image_ids"], "AAA image mismatch"
+                            )
+                            aaa.configure(pap=args.pap_test)
+                        else:
+                            require(aaa.state.is_file(), "AAA has not been configured")
+                            if args.action == "aaa-status":
+                                status = aaa.status()
+                                print(json.dumps(status, indent=2))
+                                require(status["ready"], "AAA is degraded")
+                            elif args.action == "db-migrate":
+                                aaa.db.migrate()
+                            elif args.action == "db-seed":
+                                aaa.db.seed(aaa.plan)
+                            else:
+                                from automation.aaa_evidence import acceptance
+                                from automation.pppoe import Fixture
+
+                                acceptance(
+                                    aaa,
+                                    args.aaa_suite,
+                                    Fixture(path, args.profile, rows, execute, docker, aaa=aaa),
+                                )
+                    elif args.action.startswith("pppoe-") or args.action == "configure-pppoe":
                         from automation.pppoe import Fixture, authorize
 
                         if args.action == "configure-pppoe":
@@ -703,7 +820,10 @@ def main():
                                 not (path / "pppoe.json").exists(), "PPP fixture already exists"
                             )
                         _, rows = validate_access_state(path, saved_plan, info)
-                        fixture = Fixture(path, args.profile, rows, execute, docker)
+                        from automation.aaa import AAA
+
+                        aaa = AAA(path, args.profile, info["instance"], rows, execute, docker)
+                        fixture = Fixture(path, args.profile, rows, execute, docker, aaa=aaa)
                         if args.action == "configure-pppoe":
                             require(
                                 verify_images(saved_plan) == info["image_ids"],

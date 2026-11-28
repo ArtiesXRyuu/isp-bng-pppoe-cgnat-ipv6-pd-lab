@@ -27,6 +27,8 @@ MANAGEMENT_SYSCTLS = {
 
 
 def service_status(role):
+    if role in {"aaa", "database"}:
+        return "aaa-capable"
     return "lifecycle-only" if IMAGE_ROLES[role] == "lifecycle" else "baseline-only"
 
 
@@ -104,6 +106,12 @@ def topology(plan, instance=None):
             "mgmt-ipv4": node["management_ip"],
             "labels": tags,
         }
+        if node["role"] == "database" and instance is not None:
+            from automation.aaa import database_storage
+            from automation.subscriber_manager.database import DB_DIR
+
+            mount = database_storage(plan["profile"], instance) / "postgres"
+            nodes[name]["binds"] = [f"{mount}:{DB_DIR}"]
         if node["role"] in PPP_ROLES:
             nodes[name]["devices"] = ["/dev/ppp"]
     return {

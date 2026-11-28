@@ -117,3 +117,34 @@ runtime-verified PPPoE baseline and NAS-Port or equivalent circuit
 authorization before replacing the local fixture with RADIUS. The pinned
 local CHAP backend has no circuit-binding check. The wrong-circuit live
 probe is blocked by the same runtime prerequisites.
+
+## Stage 05
+
+The repository includes the PostgreSQL schema and migration runner,
+deterministic FreeRADIUS configuration, the RADIUS-only BNG cutover
+and integration entry points. The selected Noble builds are FreeRADIUS
+3.2.5 with package revision 3~ubuntu24.04.3 and PostgreSQL 16.15.
+Runtime package plans still depend on the signed snapshot.
+
+| Live acceptance case | Status |
+| --- | --- |
+| A01 Authentication and authorization | BLOCKED |
+| A02 Negative authentication and fail-closed behavior | BLOCKED |
+| A03 Accounting | BLOCKED |
+| A04 Persistence and database security | BLOCKED |
+| A05 CoA and Disconnect | BLOCKED |
+
+The Stage 02 Ubuntu Snapshot gate remains unresolved. The cloud preflight
+also found rootless Docker, missing Containerlab and /dev/ppp, missing
+kernel features, and insufficient namespace capabilities. Container
+image builds, Trivy, and SBOM generation remain NOT RUN. Stage 06
+requires verified PPPoE and AAA admission plus the accounting identity
+and address-interval contract.
+
+### Stage 05 final hardening
+
+Migration 003 preserves historical accounting and applies forward-only
+integrity checks to new admissions and allocation intervals. Signed
+readiness leaves no accounting-like records. CoA and Disconnect require
+the active Class and a short replay window. Live A01–A05 remain BLOCKED.
+The existing signed package, image security, and runtime gates still apply.

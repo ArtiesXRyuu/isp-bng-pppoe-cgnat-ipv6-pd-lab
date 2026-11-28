@@ -26,7 +26,7 @@ help:
 	  'make pppoe-config PROFILE=smoke|full  Render secret-free templates' \
 	  'make check-pppoe  Validate both deterministic PPPoE profiles' \
 	  'make pppoe-status PROFILE=smoke|full  Inspect the owned fixture' \
-	  'make integration-pppoe APPLY=1 LOCAL_AUTH=1  Run approved PPP runtime tests'
+	  'make integration-pppoe APPLY=1 AAA=1  Run approved PPP runtime tests'
 
 lint:
 	$(PYTHON) -m ruff check .
@@ -106,7 +106,7 @@ integration-l2:
 	ISP_LAB_L2_PROFILE="$(PROFILE)" $(PYTHON) -m pytest tests/integration/test_vlan.py
 
 .PHONY: pppoe-config check-pppoe pppoe-status integration-pppoe
-LOCAL_AUTH ?= 0
+AAA ?= 0
 FULL_FIXTURE ?= 0
 CAPACITY_FIXTURE ?= 0
 POOL_TEST ?= 0
@@ -122,5 +122,27 @@ pppoe-status:
 	$(PYTHON) -m automation.lifecycle pppoe-status --profile "$(PROFILE)"
 
 integration-pppoe:
-	@[ "$(APPLY)" = 1 ] && [ "$(LOCAL_AUTH)" = 1 ] || { echo 'Requires APPLY=1 LOCAL_AUTH=1 on an authorized isolated VM' >&2; exit 2; }
+	@[ "$(APPLY)" = 1 ] && [ "$(AAA)" = 1 ] || { echo 'Requires APPLY=1 AAA=1 on an authorized isolated VM' >&2; exit 2; }
 	ISP_PPP_PROFILE="$(PROFILE)" ISP_PPP_FULL="$(FULL_FIXTURE)" ISP_PPP_CAPACITY="$(CAPACITY_FIXTURE)" 	  ISP_PPP_POOL_TEST="$(POOL_TEST)" ISP_PPP_PAP_TEST="$(PAP_TEST)" $(PYTHON) -m pytest tests/integration/test_pppoe.py
+
+.PHONY: aaa-config check-aaa db-migrate db-seed aaa-status subscriberctl integration-radius integration-accounting integration-coa
+aaa-config:
+	$(PYTHON) -m automation.render_radius --profile "$(PROFILE)" --inventory "$(INVENTORY)"
+
+check-aaa:
+	$(PYTHON) -m automation.render_radius --check --inventory "$(INVENTORY)"
+	$(PYTHON) -m automation.subscriber_manager.check
+
+db-migrate db-seed:
+	@[ "$(APPLY)" = 1 ] || { echo 'Requires APPLY=1 and an owned configured lab' >&2; exit 2; }
+	$(PYTHON) -m automation.lifecycle $@ --profile "$(PROFILE)" --apply
+
+aaa-status:
+	$(PYTHON) -m automation.lifecycle aaa-status --profile "$(PROFILE)"
+
+subscriberctl:
+	$(PYTHON) -m automation.subscriber_manager.cli --profile "$(PROFILE)" $(ARGS)
+
+integration-radius integration-accounting integration-coa:
+	@[ "$(APPLY)" = 1 ] || { echo 'Requires APPLY=1 on an authorized isolated lab' >&2; exit 2; }
+	ISP_AAA_PROFILE="$(PROFILE)" $(PYTHON) -m pytest tests/integration/test_$(patsubst integration-%,%,$@).py

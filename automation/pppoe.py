@@ -1,4 +1,4 @@
-"""Instance-scoped local PPPoE fixture management."""
+"""Instance-scoped PPPoE management backed by RADIUS."""
 
 import json
 import re
@@ -35,7 +35,8 @@ def require(condition, message):
 
 
 def authorize(profile, args):
-    require(args.local_auth, "temporary local authentication requires --local-auth")
+    require(not args.local_auth, "local authentication has been removed")
+    require(getattr(args, "aaa", False), "PPP configuration requires --aaa")
     if profile == "full":
         require(args.full_fixture, "full test lab requires --full-fixture")
     else:
@@ -48,22 +49,6 @@ def authorize(profile, args):
         "PAP evaluation is restricted to a separate smoke fixture",
     )
     require(not args.pool_test or profile == "smoke", "pool exhaustion fixture requires smoke")
-
-
-def credentials(book, capacity=False):
-    return {
-        sub: secrets.token_hex(24)
-        for sub, row in book["subscribers"].items()
-        if row["account_status"] == "active" or capacity
-    }
-
-
-def bng_secret_text(book, name, passwords):
-    return "".join(
-        f"{sub} {passwords[sub]} *\n"
-        for sub in book["bngs"][name]["interfaces"]
-        if sub in passwords
-    )
 
 
 def private_file(execute, row, path, content):
@@ -149,17 +134,17 @@ def poll(fn, what, seconds=30):
         time.sleep(0.25)
 
 
-def parse_sessions(text):
+def parse_sessions(text, columns=COLUMNS):
     records = []
     lines = [line for line in text.splitlines() if "|" in line]
     require(
-        lines and [word.strip() for word in lines[0].strip("| ").split("|")] == list(COLUMNS),
+        lines and [word.strip() for word in lines[0].strip("| ").split("|")] == list(columns),
         "unexpected Accel-PPP session columns",
     )
     for line in lines[1:]:
         values = [word.strip() for word in line.strip("| ").split("|")]
-        require(len(values) == len(COLUMNS), "unexpected Accel-PPP session row")
-        records.append(dict(zip(COLUMNS, values, strict=True)))
+        require(len(values) == len(columns), "unexpected Accel-PPP session row")
+        records.append(dict(zip(columns, values, strict=True)))
     return records
 
 
@@ -226,10 +211,11 @@ def checked_session(entry, book, bng, cpe_pair, bng_pair, mtu):
 
 
 class Fixture:
-    def __init__(self, path, profile, rows, execute, docker):
+    def __init__(self, path, profile, rows, execute, docker, *, aaa=None):
         self.path = path
         self.rows = rows
         self.execute = execute
+        self.aaa = aaa
         self.docker = docker
         self.book = pppoe_plan(profile, load_inventory(path / "inventory.json"))
         self.meta = path / "pppoe.json"
@@ -309,22 +295,27 @@ class Fixture:
         authorize(self.book["profile"], args)
         require(not self.meta.exists(), "PPP fixture already exists for this instance")
         self.probe()
-        passwords = credentials(self.book, args.capacity_fixture)
+        require(self.aaa is not None and self.aaa.state.is_file(), "configure AAA before PPPoE")
+        aaa_flags = json.loads(self.aaa.state.read_text())
+        require(aaa_flags["pap"] == args.pap_test, "PPP and AAA PAP fixture selection disagree")
+        require(self.aaa.status()["ready"], "SQL and RADIUS must be ready before BNG admission")
+        self.aaa.set_capacity(args.capacity_fixture)
         self.meta.write_text(json.dumps({"phase": "pending"}))
         try:
             for bng, info in self.book["bngs"].items():
                 self.exec(bng, "install", "-d", "-m", "0700", RUN_DIR)
-                private_file(
-                    self.execute,
-                    self.rows[bng],
-                    f"{RUN_DIR}/bng-secrets",
-                    bng_secret_text(self.book, bng, passwords),
-                )
+                radius_key, dae_key = self.aaa.bng_material(bng)
                 private_file(
                     self.execute,
                     self.rows[bng],
                     f"{RUN_DIR}/accel.conf",
-                    bng_config(info, args.pap_test, 1 if args.pool_test else None),
+                    bng_config(
+                        info,
+                        args.pap_test,
+                        1 if args.pool_test else None,
+                        radius_key=radius_key,
+                        dae_key=dae_key,
+                    ),
                 )
                 self.exec(bng, "nft", "-f", "-", input_text=bng_rules(info))
                 self.start(bng, "bng")
@@ -339,7 +330,7 @@ class Fixture:
                 bng = self.book["bngs"][circuit["home"]]
                 net = f"{circuit['host_ip']} {bng['peer']} {bng['start']} {bng['end']}\n"
                 private_file(self.execute, self.rows[node], f"{RUN_DIR}/network", net)
-                password = passwords.get(sub) or secrets.token_hex(24)
+                password = self.aaa.db.credential(sub)
                 name = "/etc/ppp/pap-secrets" if args.pap_test else SECRET_PATH
                 private_file(
                     self.execute, self.rows[node], name, f"{sub} {bng['ac']} {password} *\n"
@@ -369,12 +360,14 @@ class Fixture:
                 )
             )
             if args.connect_all:
-                for sub in passwords:
-                    self.connect(sub)
-                    wait_session(self, sub)
+                for sub in self.book["subscribers"]:
+                    if self.aaa.db.subscriber_state(sub) == "active":
+                        self.connect(sub)
+                        wait_session(self, sub)
         except (Exception, KeyboardInterrupt):
             for name in self.book["bngs"]:
                 self.worker(name, "stop")
+            self.aaa.set_capacity(False)
             raise
 
     def listeners_ready(self, bng):
@@ -386,12 +379,22 @@ class Fixture:
         require(not found - wanted, f"{bng}: unexpected PPPoE listener")
         return found == wanted and self.started(bng)
 
-    def connect(self, sub, *, once=False, service=SERVICE, user=None, expected=True):
+    def refresh_credential(self, sub):
+        meta = self.state()
+        circuit = self.book["subscribers"][sub]
+        password = self.aaa.db.credential(sub)
+        path = "/etc/ppp/pap-secrets" if meta["pap"] else SECRET_PATH
+        ac = self.book["bngs"][circuit["home"]]["ac"]
+        private_file(self.execute, self.rows[circuit["cpe"]], path, f"{sub} {ac} {password} *\\n")
+
+    def connect(self, sub, *, once=False, service=SERVICE, user=None, expected=True, refresh=True):
         meta = self.state()
         circuit = self.book["subscribers"][sub]
         node = circuit["cpe"]
         require(not self.started(node), f"{sub}: pppd is already running")
         self.stop(node)
+        if refresh:
+            self.refresh_credential(sub)
         token = secrets.token_hex(12)
         private_file(self.execute, self.rows[node], f"{RUN_DIR}/generation", token + "\n")
         config = cpe_config(
@@ -404,7 +407,7 @@ class Fixture:
             user=user,
         )
         private_file(self.execute, self.rows[node], f"{RUN_DIR}/client.peer", config)
-        expected &= meta["capacity"] or circuit["account_status"] == "active"
+        expected = expected and self.aaa.db.subscriber_state(sub) == "active"
         self.exec(node, "rm", "-f", f"{RUN_DIR}/exit")
         self.exec(node, HELPER, "expect-up" if expected else "expect-down")
         self.start(node, "cpe")
@@ -415,7 +418,7 @@ class Fixture:
         return address_pair(json.loads(result.stdout)) if result.returncode == 0 else None
 
     def sessions(self, bngs=None):
-        meta = self.state()
+        self.state()
         sessions = []
         for name in self.book["bngs"] if bngs is None else bngs:
             require(
@@ -430,7 +433,7 @@ class Fixture:
                 node = self.book["subscribers"][sub]["cpe"]
                 require(self.started(node), f"{sub}: pppd is stopped")
                 require(
-                    meta["capacity"] or self.book["subscribers"][sub]["account_status"] == "active",
+                    self.aaa.db.subscriber_state(sub) == "active",
                     f"{sub}: suppressed subscriber appears in the active session table",
                 )
                 link = self.exec(node, "ip", "-j", "link", "show", "dev", PPP_DEVICE)
@@ -527,7 +530,7 @@ class Fixture:
             poll(gone, f"{sub} BNG termination")
 
     def status(self):
-        meta = self.state()
+        self.state()
         active, bngs, errors = [], {}, {}
         for name in self.book["bngs"]:
             try:
@@ -550,7 +553,7 @@ class Fixture:
             result = self.exec(node, "cat", f"{RUN_DIR}/exit", check=False)
             intent = self.exec(node, "cat", f"{RUN_DIR}/expected", check=False).stdout.strip()
             running = self.started(node)
-            suspended = not meta["capacity"] and row["account_status"] != "active"
+            suspended = self.aaa.db.subscriber_state(sub) != "active"
             expected = "suspended" if suspended else intent
             observed = "IPCP READY" if sub in live else "NEGOTIATING" if running else "STOPPED"
             ready = (

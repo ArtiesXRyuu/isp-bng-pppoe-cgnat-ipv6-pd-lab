@@ -544,6 +544,7 @@ def negative(directory, fixture, sub, scenario):
                 user="UNKNOWN-FIXTURE" if scenario == "unknown" else None,
                 service="invalid-fixture-service" if scenario == "service" else SERVICE,
                 expected=False,
+                refresh=not password_changed,
             )
             poll(
                 lambda: fixture.exec(node, "test", "-f", f"{RUN_DIR}/exit", check=False).returncode
@@ -612,7 +613,7 @@ def duplicate(directory, fixture, sub):
         circuit = fixture.book["subscribers"][alternate]
         point = node, circuit["wan"]
         with collect(directory, fixture, [point], seconds=30) as events:
-            nonce = fixture.connect(alternate, once=True, user=sub, expected=False)
+            nonce = fixture.connect(alternate, once=True, user=sub, expected=False, refresh=False)
             poll(
                 lambda: fixture.exec(node, "test", "-f", f"{RUN_DIR}/exit", check=False).returncode
                 == 0,
@@ -666,7 +667,7 @@ def wrong_circuit(directory, fixture, sub):
             )
 
         with collect(directory, fixture, [point], seconds=35) as events:
-            nonce = fixture.connect(alternate, once=True, user=sub, expected=False)
+            nonce = fixture.connect(alternate, once=True, user=sub, expected=False, refresh=False)
             poll(
                 lambda: service_result()
                 or fixture.exec(node, "test", "-f", f"{RUN_DIR}/exit", check=False).returncode == 0,
@@ -690,7 +691,7 @@ def wrong_circuit(directory, fixture, sub):
         negotiation = after_pads(events[point], exchange)
         if admitted:
             verify_negotiation(negotiation, circuit["mac"], server, sid, pair)
-            outcome = "ADMITTED: pinned local CHAP lacks circuit binding"
+            raise LabError("RADIUS admitted valid credentials on the wrong circuit")
         else:
             verify_negotiation(negotiation, circuit["mac"], server, sid, reject=True)
             outcome = "CHAP DENIED"
@@ -1029,11 +1030,7 @@ def acceptance(directory, fixture, access):
         else "normal"
     )
     subscribers = list(fixture.book["subscribers"])
-    eligible = [
-        s
-        for s in subscribers
-        if meta["capacity"] or fixture.book["subscribers"][s]["account_status"] == "active"
-    ]
+    eligible = [s for s in subscribers if fixture.aaa.db.subscriber_state(s) == "active"]
     case = "P01"
     try:
         if meta["pap"]:

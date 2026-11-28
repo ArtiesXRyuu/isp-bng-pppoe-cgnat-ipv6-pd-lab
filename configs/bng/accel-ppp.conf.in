@@ -2,7 +2,8 @@
 log_file
 pppoe
 $auth_module
-chap-secrets
+radius
+shaper
 ippool
 
 [core]
@@ -42,8 +43,31 @@ called-sid=ifname
 ip-pool=subscribers
 $interfaces
 
-[chap-secrets]
-chap-secrets=/run/isp-pppoe/bng-secrets
+[radius]
+nas-identifier=$ac
+nas-ip-address=$address
+bind=$address
+server=$aaa,$radius_key,1812,1813
+dae-server=$address:3799,$dae_key
+dae-allowed=$aaa/32
+require-nas-identification=1
+sid-in-auth=1
+nas-port-id-in-req=1
+blast-protection=1
+lab-strict-reply=1
+max-try=2
+timeout=2
+acct-timeout=20
+acct-interim-interval=60
+acct-interim-jitter=0
+acct-delay-time=1
+verbose=0
+interim-verbose=0
+
+[shaper]
+attr=Filter-Id
+down-limiter=tbf
+up-limiter=police
 
 [ip-pool]
 gw-ip-address=$peer

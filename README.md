@@ -122,7 +122,7 @@ make check-pppoe
 ```
 
 Runtime acceptance requires the verified Stage 02 and Stage 03 runtime.
-Use `make integration-pppoe PROFILE=smoke APPLY=1 LOCAL_AUTH=1` on an
+Use `make integration-pppoe PROFILE=smoke APPLY=1 AAA=1` on an
 authorized isolated VM. Full also requires `FULL_FIXTURE=1`, and the
 exceptional six-session test requires `CAPACITY_FIXTURE=1`. The
 [session lifecycle](docs/operations/session-lifecycle.md) and
@@ -135,3 +135,24 @@ blocked paths, and session cleanup. The temporary CHAP lookup lacks
 per-user circuit binding. Stage 05 requires circuit-aware RADIUS
 authorization and removal of the local backend. See the live status
 and dependency gates in [project status](docs/status.md).
+
+## Stage 05 AAA
+
+FreeRADIUS 3.2 and PostgreSQL 16 centralize CHAP authentication, circuit
+authorization, subscriber provisioning, and session accounting. PostgreSQL
+records survive container restart and default lab destroy. The BNGs use
+RADIUS exclusively for new admission.
+
+Render and check the profiles with:
+
+    make aaa-config PROFILE=smoke
+    make aaa-config PROFILE=full
+    make check-aaa
+
+See the [AAA runbook](docs/operations/aaa.md), [subscriber provisioning](docs/operations/subscriber-provisioning.md),
+and [runtime status](docs/status.md).
+
+Stage 05 final hardening makes IPv4 attribution explicit. The read-only
+lookup reports a verified match only for a complete, uncontested observed
+interval. RADIUS readiness does not create subscriber admissions.
+[Accounting and Stage 06 correlation](docs/operations/accounting.md)
