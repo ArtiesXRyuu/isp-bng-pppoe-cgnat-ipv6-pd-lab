@@ -93,3 +93,12 @@ IPv6 support. The Ubuntu Snapshot package and image gates still apply.
 The isolated host needs systemd, /dev/ppp, and the owned namespace
 capabilities. Preflight runs with `IPV6=1`, and setup verifies local
 binaries, dictionaries, data-plane routes, and nftables syntax.
+
+## Stage 08 routing and benchmarks
+
+Stage 08 requires the signed router and endpoint packages, FRR Zebra/bgpd
+and vtysh, iproute2 TBF/ingress/u32/police, rootful Containerlab and systemd
+for the existing lifecycle. Enable the package-requested Zebra capability
+only on the two owned BGP routers using the Stage 08 deployment option.
+The benchmark also requires cgroup v2 CPU evidence. Debian FRR 10.3 and
+iperf3 3.18 are reference checks separate from the unresolved Ubuntu pins.

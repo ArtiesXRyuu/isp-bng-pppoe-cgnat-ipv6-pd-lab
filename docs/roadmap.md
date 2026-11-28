@@ -33,3 +33,8 @@ validating the native IPv6 handoff in Stage 07.
 Stage 07 keeps the native routing handoff and route ownership separate
 from the Stage 08 BGP and QoS work. The Stage 08 integration requires
 live Stage 07 acceptance and verified runtime dependencies.
+
+Stage 08 implementation and runtime evidence are tracked independently.
+The next stage depends on runnable Stage 08 package and kernel gates
+and on live R01–R05 evidence. The MPLS handoff remains a separate future
+design. [Progress](status.md) · [MPLS ADR](adr/0009-future-mpls-handoff.md)

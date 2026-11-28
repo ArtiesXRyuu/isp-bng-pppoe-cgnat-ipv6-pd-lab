@@ -327,6 +327,11 @@ class IPv6PD:
             "/usr/local/lib/isp-cgnat/internet_service.py",
             self.plan["simulation"],
             *map(str, PORTS),
+            *(
+                ("--performance",)
+                if json.loads((self.path / "instance.json").read_text()).get("bgp")
+                else ()
+            ),
         )
         self.launch(
             "internet-01",
@@ -523,8 +528,11 @@ class IPv6PD:
         )
 
     def verify_routes(self):
+        from automation.bgp import persistent_routes, state_uses_bgp
+
+        bgp = state_uses_bgp(self.path)
         for node in (*self.providers, "internet-01"):
-            wanted = [Route(**row) for row in self.plan["routes"] if row["node"] == node]
+            wanted = [Route(**row) for row in persistent_routes(self.plan["routes"], node, bgp)]
             active = self.json(node, "ip", "-6", "-j", "route", "show", "proto", PROTO)
             require(len(active) == len(wanted), f"{node}: unexpected IPv6 route count")
             for route in wanted:

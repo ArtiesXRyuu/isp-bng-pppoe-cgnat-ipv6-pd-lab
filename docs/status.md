@@ -262,3 +262,33 @@ render checks, IPv4 mapping digest comparison, source archive checks, patched
 odhcp6c build, reference radvd/dnsmasq checks, and static linters passed.
 The eight opt-in packet tests were collected and skipped. Preflight returned
 2 and the nftables kernel check returned 1 because netlink access is denied.
+
+## Stage 08 routing and QoS progress
+
+Started from merge commit `da64781` of PR #9 on `feature/routing-qos`.
+The smoke and full BGP configurations render the inventory-derived peer
+addresses and expected 1/1 and 2/1 EDGE prefix counts. The pinned Accel-PPP
+ingress policer uses a single `ETH_P_ALL` selector. Debian reference packages
+were extracted from signed metadata for FRR 10.3 and iperf3 3.18. The target
+Ubuntu Snapshot dependency gate remains unresolved.
+
+The existing lifecycle now has a Stage 08 transit mode, timed forwarding
+fences, RIB/FIB verification, and QoS inspection. A loopback reference check
+parsed real IPv4/IPv6 TCP/UDP iperf3 results in both directions. Next, exercise
+parser and failure regressions, complete the opt-in suites and document the
+remaining runtime gates.
+
+The Stage 08 local checks passed 406 unit tests, including 45 new cases,
+and 10 userspace PostgreSQL, FreeRADIUS, and Accel-PPP integration tests.
+Debian FRR 10.3 parsed the four smoke and full router configurations.
+Reference iperf3 3.18 passed eight loopback combinations. Smoke and full
+BGP rendering and IPv4 mapping digest comparisons passed. The existing
+inventory, addressing, SUB-006 suspension, and migrations 001–005 were
+preserved. The opt-in integration and performance selection collected
+seven cases and skipped them.
+
+The Stage 08 host preflight exited 2. The signed resolver could not obtain
+the pinned snapshot's InRelease files because the proxy returned HTTP 403.
+The BGP nftables check reached the netlink permission failure. Live R01–R05
+remain blocked on the signed image and kernel gates. The next acceptance
+action is to run the isolated runtime suites once those gates are available.

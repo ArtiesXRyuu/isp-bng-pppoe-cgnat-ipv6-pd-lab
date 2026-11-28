@@ -38,3 +38,11 @@ later throughput tests. A successful Disconnect requires the old Class
 and Accounting-Stop to agree. When the CPE has returned on another
 Class, the new session is left intact. A suspended account stays
 ineligible for subsequent admissions.
+
+## Stage 08 service-rate evidence
+
+In Stage 08 mode, an authenticated CoA ACK triggers a comparison of the
+current SQL plan, NAS Filter-Id and shared IPv4/IPv6 tc state for the
+same PPP generation. The opt-in performance fixture records before and
+after goodput and restores the original SQL rate and live state.
+[QoS runbook](qos.md) · [Throughput runbook](throughput.md)

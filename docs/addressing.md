@@ -91,3 +91,11 @@ The inventory's `2001:db8:1000::/48` is split into a /49 per BNG.
 Each /49 holds 128 dynamically allocated /56s. Each /56 includes 256
 /64s. The CPE defaults to subnet index 0 with ::1 as the gateway.
 The optional global PPP WAN pool stays disabled.
+
+## Stage 08 transit policy
+
+EDGE and UPSTREAM use the existing `10.254.0.20/30` and
+`2001:db8:ffff:3::/64` transit link. Stage 08 introduces no addressing
+or inventory changes. The EDGE /48 discard covers unallocated space
+under the existing delegation parent. More-specific /49s and /56s
+retain precedence. [Route matrix](architecture/routing-qos.md)

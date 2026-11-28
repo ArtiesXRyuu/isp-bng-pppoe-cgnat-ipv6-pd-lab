@@ -35,6 +35,10 @@ FEATURES = {
     "nf_nat": ("NF_NAT", "nf_nat", "cgnat"),
     "nf_conntrack events": ("NF_CONNTRACK_EVENTS", None, "cgnat"),
     "nf_conntrack netlink": ("NF_CT_NETLINK", "nf_conntrack_netlink", "cgnat"),
+    "tc TBF": ("NET_SCH_TBF", "sch_tbf", "bgp"),
+    "tc ingress": ("NET_SCH_INGRESS", "sch_ingress", "bgp"),
+    "tc u32": ("NET_CLS_U32", "cls_u32", "bgp"),
+    "tc police": ("NET_ACT_POLICE", "act_police", "bgp"),
     "Traffic Control": ("NET_SCHED", None, "later"),
 }
 
@@ -368,7 +372,7 @@ def preflight(plan, probe=False):
         "BNG/CPE device mapping requires a readable/writable character device",
     )
     for name, (evidence, tier) in kernel_evidence().items():
-        if tier == "basic" or tier == "cgnat" and plan.get("cgnat"):
+        if tier == "basic" or tier in {"cgnat", "bgp"} and plan.get(tier):
             check(
                 f"kernel {name}",
                 evidence in {"built in", "loaded", "available as module; active state unverified"}

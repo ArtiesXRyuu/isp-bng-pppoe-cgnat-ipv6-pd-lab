@@ -122,3 +122,12 @@ Configure the native IPv6 routes, simulator, and firewall after CGNAT
 and before PPPoE setup. The Stage 07 controller reconciles PD under
 the existing lock. Default destroy stops the owned timer and preserves
 the database and deployment evidence. [Stage 07 operation](../operations/ipv6-prefix-delegation.md)
+
+## Stage 08 mode
+
+Use an explicit BGP-enabled deployment. After L2, configure AAA, CGNAT and
+IPv6 before starting Stage 08 routing. Configure PPP subscribers after
+transit RIB/FIB verification. The existing instance record scopes both
+the BGP refresh timer and the measurement reservation. Destroy refuses
+to race an active reservation. A partial BGP transition remains fenced.
+[BGP runbook](../operations/bgp.md)

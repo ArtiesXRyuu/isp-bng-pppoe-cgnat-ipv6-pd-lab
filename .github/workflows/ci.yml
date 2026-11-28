@@ -66,6 +66,11 @@ jobs:
           make check-ipv6 check-ipv6-routes PYTHON=python
           make ipv6-config PROFILE=smoke PYTHON=python
           make ipv6-config PROFILE=full PYTHON=python
+      - name: Validate Stage 08 routing, policy and QoS evidence
+        run: |
+          make check-bgp check-routing-policy check-qos PYTHON=python
+          make bgp-config PROFILE=smoke PYTHON=python
+          make bgp-config PROFILE=full PYTHON=python
 
   userspace-postgresql:
     runs-on: ubuntu-24.04

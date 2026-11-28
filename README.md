@@ -184,3 +184,13 @@ Stage 07 adds IPv6CP, dynamic DHCPv6-PD, LAN SLAAC and native routing on
 the existing PPPoE deployment. See the [dual-stack architecture](docs/architecture/dual-stack.md)
 and [operating guide](docs/operations/ipv6-prefix-delegation.md). Static
 validation uses `make check-ipv6 check-ipv6-routes`.
+
+### Stage 08 routing and QoS
+
+The optional Stage 08 mode adds directly connected IPv4 and IPv6 eBGP
+between EDGE and UPSTREAM, exact routing policy and scoped withdrawal
+tests. QoS verification correlates the authorized SQL plan, live NAS
+generation and installed tc state. Throughput and capacity tests are
+explicitly opt-in. See the [BGP runbook](docs/operations/bgp.md),
+[QoS runbook](docs/operations/qos.md), and
+[throughput runbook](docs/operations/throughput.md).

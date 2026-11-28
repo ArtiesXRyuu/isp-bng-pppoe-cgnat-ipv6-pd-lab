@@ -326,8 +326,11 @@ class CGNAT:
         )
 
     def verify_routes(self):
+        from automation.bgp import persistent_routes, state_uses_bgp
+
+        bgp = state_uses_bgp(self.path)
         for node in (*self.nodes, INTERNET):
-            routes = [Route(**row) for row in self.plan["routes"] if row["node"] == node]
+            routes = [Route(**row) for row in persistent_routes(self.plan["routes"], node, bgp)]
             active = json.loads(
                 self.exec(
                     node,
@@ -467,6 +470,11 @@ class CGNAT:
                 str(ports["http"]),
                 str(ports["udp"]),
                 str(ports["iperf3"]),
+                *(
+                    ("--performance",)
+                    if json.loads((self.path / "instance.json").read_text()).get("bgp")
+                    else ()
+                ),
             )
             poll(lambda: self.endpoint_ready(iperf=True), "simulated Internet sockets", 10)
             for node in self.nodes:
