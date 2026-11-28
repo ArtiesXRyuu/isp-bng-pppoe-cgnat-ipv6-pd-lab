@@ -233,3 +233,32 @@ passed. Accel-PPP's three IPv6 modules and patched odhcp6c compiled
 from checksum-verified archives. Reference radvd and dnsmasq syntax checks
 passed. Stage 07 preflight exited 2. All eight opt-in packet tests were
 collected and skipped without isolated runtime authorization.
+
+### Stage 07 final hardening progress
+
+Migration 005 now separates immutable authorization coverage from delegation
+observations. The controller seals past coverage only when the same grant is
+verified before its conservative timeout. The event hook now invalidates
+the prior lease before publishing an update. Reconciliation checks candidates
+before retiring old prefixes and verifies IPv6 conntrack cleanup across all
+five participating namespaces. RA and DNS workers use bounded deadlines.
+Static, userspace and live acceptance results are tracked separately. The
+next step is packet evidence correlation and regression verification.
+
+Packet evidence now correlates PPPoE session, direction, endpoints, transaction
+ID, DUIDs, IAID, lifetimes and status across DHCPv6 exchanges. RA verification
+checks link-local source, hop limit, PIO flags and RDNSS lifetimes. Opt-in tests
+cover replay of an old event token, the pinned server's Release behavior,
+and timer isolation in both directions. Exact live same-prefix reuse and
+cross-subscriber reassignment still need controlled allocation fixtures.
+
+The managed environment still blocks Stage 07 preflight and nftables
+netlink. V01–V05 have no live results. Continue with the static and
+userspace regression checks and retain the runtime gates for Stage 08.
+
+Final local verification passed 361 unit tests and 10 userspace integration
+tests (five PostgreSQL, four FreeRADIUS and one Accel-PPP). The smoke and full
+render checks, IPv4 mapping digest comparison, source archive checks, patched
+odhcp6c build, reference radvd/dnsmasq checks, and static linters passed.
+The eight opt-in packet tests were collected and skipped. Preflight returned
+2 and the nftables kernel check returned 1 because netlink access is denied.

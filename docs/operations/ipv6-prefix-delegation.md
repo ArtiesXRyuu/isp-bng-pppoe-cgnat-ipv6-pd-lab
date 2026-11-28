@@ -14,30 +14,51 @@ make pd-status PROFILE=smoke
 make ipv6-status PROFILE=smoke
 ```
 
-The CPE runs odhcp6c on ppp-lab. The hook checks its deployment-local token,
-device index, and group before recording a lease. It closes the local gate
-on an invalid or changed event. The controller validates the BNG route,
-starts radvd and dnsmasq, and only then opens timed native gates. Pending
-journal recovery closes the inventory-scoped sets before retrying. A lost
-worker or superseded generation closes the gates. Prefix reuse clears
-scoped IPv6 conntrack along the previous path. An observed IPv6 event never
-changes the IPv4 port mapping or grants.
+The CPE's pinned odhcp6c export supplies the bound client and server DUIDs
+and the IAID from its single IA_PD entry. Upstream `PREFIXES` encodes IAID as
+`class` and omits the value for IAID 1. The event hook requires the separate
+`PD_IAID` export even when `class` is absent. It checks the server's
+link-local source and the expected home pool and PPP identity. Event writes
+and gate application share a lock. Once an active handler begins an update,
+the old lease record is ineligible for refresh. If revocation fails or the
+handler dies mid-update, the kernel's original timeout bounds stale forwarding.
 
-radvd advertises M=0 and O=0 with on-link and autonomous prefix flags and
-RDNSS. Its PIO lifetimes decrement from the observed bound. The controller
-validates configurations before launching the service. The worker stops
-by the delegation's valid deadline. During withdrawal the CPE closes
-forwarding and sends a zero-router-lifetime RA with a deprecated PIO and
-expired RDNSS. A HOST may retain a stale SLAAC address under the RFC 4862
-two-hour rule. The forwarding gate still rejects that prefix.
+Reconciliation closes retired or invalid generations before attempting
+admission. It rejects duplicate live prefix observations even if only one
+route currently matches. Before reuse, it deletes and verifies conntrack
+entries for the exact /56 in each original and reply tuple direction on
+CPE, BNG, EDGE, UPSTREAM and INTERNET-01. A cleanup failure fences admission.
+The pending journal path fences kernel grants before recovery. Real PPP
+ifindex reuse and crash timing still require authorized kernel tests.
 
-The isolated simulator provides HTTP 8080, UDP echo 9000, iperf3 5201, and
-authoritative IPv6 DNS on UDP and TCP 53. The name `internet.lab.test`
-has the simulator's A and AAAA records. The CPE DNS proxy uses only that
-IPv6 server, and the owned HOST resolver uses the advertised CPE gateway.
-The resolver uses loopback during withdrawal and has no public upstream.
+The pinned Accel-PPP `ipv6/dhcpv6.c` Release handler discards the message.
+The CPE withdraws its local authorization and the controller removes the
+BNG grant independently. The server route and pool allocation can remain
+until PPP teardown, when `ev_ses_finished` deletes the active route and
+returns the prefix. The lab keeps this pinned behavior.
+
+radvd advertises M=0 and O=0, on-link and autonomous PIO flags, and RDNSS.
+The controller checks the configuration and uses SIGHUP on the same radvd
+process during renewal. dnsmasq keeps its listener on the same LAN address
+and receives a refreshed watchdog deadline. PIOs decrement. radvd stops
+early enough to bound the last router and RDNSS advertisements by the lease
+deadline. Controlled withdrawal sends zero router, PIO and RDNSS lifetimes
+from the LAN link-local address with hop limit 255. A killed process may
+leave stale host state until its advertised expiry. The RFC 4862 two-hour
+rule can preserve a SLAAC address longer. Timed forwarding gates enforce
+authorization regardless of stale host state.
+
+The isolated simulator provides HTTP 8080, UDP echo 9000, iperf3 5201 and
+authoritative DNS over IPv6 UDP and TCP 53. The CPE dnsmasq forwards solely
+to that simulator for the lab A and AAAA records. RDNSS supplies discovery
+information. Because the owned Linux HOST may lack an RDNSS consumer, the
+controller writes that container's resolver file to use the CPE gateway.
+Withdrawal restores the container's loopback resolver. IPv4 and IPv6
+literal-address forwarding remain separate. Both A and AAAA resolution
+through this configured resolver depend on the CPE and IPv6 DNS path.
+The system makes changes only inside owned containers.
 
 `pd-status` reports route, lease and policy observations. `ipv6-status`
-also probes actual HOST DNS and native IPv6 reachability. The combined
-healthcheck reports IPv4/CGNAT and IPv6 separately. The read-only
-`pd-lookup` command supports an explicit UTC timestamp and delegated /56.
+also probes DNS over UDP and TCP from the HOST and native reachability.
+The combined healthcheck reports the two families separately. The
+[accounting runbook](accounting.md) describes UTC prefix attribution.

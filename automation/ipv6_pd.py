@@ -94,7 +94,11 @@ def ruleset(prefix=None, device=None, seconds=0, key="lan"):
 def valid_lease(event, intent, now):
     if not event or event["token"] != intent["token"] or event["event"] not in LIVE_EVENTS:
         return False
-    if event["server"] != intent["server_duid"] or event["iaid"] != 1:
+    if (
+        event["server"] != intent["server_duid"]
+        or event["duid"] != intent["client_duid"]
+        or event["iaid"] != 1
+    ):
         return False
     if not 0 <= event["observed"] <= now < event["valid_until"] <= event["observed"] + 240:
         return False
@@ -103,6 +107,35 @@ def valid_lease(event, intent, now):
     prefix = belongs(event["prefix"], intent["pool"])
     lan, gateway = lan_subnet(prefix)
     return (event["lan"], event["gateway"]) == (str(lan), str(gateway))
+
+
+def policy_rules(document):
+    chains = {}
+    for obj in document["nftables"]:
+        rule = obj.get("rule")
+        if rule and rule["chain"] in {"ipv6_forward", "ipv6_fragments", "pd_input", "pd_output"}:
+            chains.setdefault(rule["chain"], []).append(
+                [expr for expr in rule["expr"] if "counter" not in expr]
+            )
+    return chains
+
+
+def sealed_coverage(prior, now, wall):
+    if not prior:
+        return None
+    elapsed = now - prior["monotonic"]
+    if (
+        not 0 < elapsed < prior["deadline"] - prior["monotonic"]
+        or not 0 < wall - prior["wall"] < prior["grant_until"] - prior["wall"]
+        or abs(wall - prior["wall"] - elapsed) > 0.25
+    ):
+        return None
+    return {
+        "segment": prior["segment"],
+        "starts_at": prior["wall"],
+        "stops_at": wall,
+        "grant_until": prior["grant_until"],
+    }
 
 
 class IPv6PD:
@@ -178,7 +211,11 @@ class IPv6PD:
         fields = stat.stdout.rsplit(") ", 1)[1].split()
         return (
             pid
-            if (fields[19] == state["start"] and args.stdout.split("\0")[0] == executable)
+            if (
+                fields[19] == state["start"]
+                and int(fields[1]) == state.get("parent")
+                and args.stdout.split("\0")[0] == executable
+            )
             else None
         )
 
@@ -205,6 +242,10 @@ class IPv6PD:
             and re.fullmatch(r"[0-9a-f]{32}", state["generation"]),
             "IPv6 runtime namespace changed; existing leases expire",
         )
+        self.policy = state["policy"].copy()
+        cpe_policy = self.path / "ipv6-cpe-policy.json"
+        if cpe_policy.is_file():
+            self.policy.update(json.loads(cpe_policy.read_text()))
         return state
 
     def journal(self, state):
@@ -223,7 +264,7 @@ class IPv6PD:
             not self.meta.exists() and not (self.path / "pppoe.json").exists(),
             "configure IPv6 once, after CGNAT and before PPPoE",
         )
-        for node in self.providers:
+        for node in (*self.providers, "internet-01"):
             self.exec(node, "conntrack", "-V")
             if node in self.book["bngs"]:
                 for name in IPV6_MODULES:
@@ -274,8 +315,11 @@ class IPv6PD:
             route = Route(**row)
             self.exec(route.node, *route.argv())
         self.verify_routes()
-        for node in policies:
-            self.kernel_policy(node, forward=node in self.providers)
+        self.policy = {
+            node: policy_rules(self.kernel_policy(node, forward=node in self.forwarders))
+            for node in policies
+        }
+        state["policy"] = self.policy
         self.launch(
             "internet-01",
             "65534:65534",
@@ -336,25 +380,65 @@ class IPv6PD:
             for entry in document["nftables"]
             if "chain" in entry
         }
+        require(
+            not any(chain.get("type") == "nat" for chain in chains.values()),
+            f"{node}: unexpected NAT chain in the native IPv6 policy table",
+        )
         frag = chains["ipv6_fragments"]
         require(
-            (frag["type"], frag["hook"], frag["prio"]) == ("filter", "prerouting", -460),
+            (
+                frag["family"],
+                frag["table"],
+                frag["type"],
+                frag["hook"],
+                frag["prio"],
+                frag["policy"],
+            )
+            == ("inet", TABLE.split()[1], "filter", "prerouting", -460, "accept"),
             f"{node}: unexpected IPv6 fragment hook",
         )
+        for direction, priority in (("input", 0), ("output", -150)):
+            target = f"pd_{direction}"
+            if target in chains:
+                jump = [V6_JUMP[0], {"jump": {"target": target}}]
+                first = next(row["expr"] for row in rules if row["chain"] == direction)
+                base = chains[direction]
+                require(
+                    (base["type"], base["hook"], base["prio"]) == ("filter", direction, priority)
+                    and first == jump,
+                    f"{node}: IPv6 {direction} dispatch changed",
+                )
         if forward:
             first = next(row["expr"] for row in rules if row["chain"] == "forward")
             deny = [row["expr"] for row in rules if row["chain"] == "ipv6_forward"][-1][-1]
             require(
-                chains["forward"]["policy"] == "drop"
+                tuple(chains["forward"][key] for key in ("type", "hook", "prio", "policy"))
+                == ("filter", "forward", 0, "drop")
                 and first == V6_JUMP
                 and deny == {"drop": None},
                 f"{node}: invalid IPv6 default deny",
             )
+        current = policy_rules(document)
+        for chain, expected in getattr(self, "policy", {}).get(node, {}).items():
+            live = iter(current.get(chain, []))
+            for rule in expected:
+                for actual in live:
+                    if actual == rule:
+                        break
+                    # A fixture can insert an additional deny. A changed allow
+                    # or control transfer invalidates the reviewed chain.
+                    require(actual[-1] == {"drop": None}, f"{node}: unexpected IPv6 rule")
+                else:
+                    raise LabError(f"{node}: missing IPv6 rule")
+            require(all(rule[-1] == {"drop": None} for rule in live), f"{node}: extra IPv6 rule")
         return document
 
     def verify_lease(self, row):
         circuit = self.book["subscribers"][row["subscriber"]]
+        deadlines = []
         for node, key in ((row["node"], lease_key(row["subscriber"])), (circuit["cpe"], "lan")):
+            sampled = monotonic()
+            require(node in self.policy, f"{node}: IPv6 policy baseline is missing")
             doc = self.kernel_policy(node, forward=True)
             required = {f"pd_dev_{key}", f"pd_net_{key}"}
             sets = {obj["set"]["name"]: obj["set"] for obj in doc["nftables"] if "set" in obj}
@@ -365,7 +449,17 @@ class IPv6PD:
                     f"{node}: empty or untimed IPv6 grant",
                 )
                 expires = item["elem"][0]["elem"]["expires"]
-                require(0 < expires <= GRANT_SECONDS, f"{node}: invalid lease timeout")
+                require(
+                    item["family"] == "inet"
+                    and item["table"] == TABLE.split()[1]
+                    and item["type"]
+                    == ("ipv6_addr" if name.startswith("pd_net_") else ["iface_index", "devgroup"])
+                    and ("interval" in item["flags"]) == name.startswith("pd_net_")
+                    and type(expires) in (float, int)
+                    and 0 < expires <= GRANT_SECONDS,
+                    f"{node}: invalid lease type or timeout",
+                )
+                deadlines.append(sampled + expires - 1)
             key_value = sets[f"pd_net_{key}"]["elem"][0]["elem"]["val"]
             require(
                 prefix_key(key_value) == IPv6Network(row["lan" if key == "lan" else "prefix"]),
@@ -382,6 +476,7 @@ class IPv6PD:
                 and int(value[1]) == row["group"],
                 "PD device grant differs from the session",
             )
+        return min(deadlines)
 
     def guard_defaults(self, name, defaults):
         if not defaults:
@@ -523,12 +618,14 @@ class IPv6PD:
                 ]
 
     def conntrack(self, row):
-        for node in (row["cpe"], row["node"], "edge-01", "upstream-01"):
-            scoped_delete(
-                lambda *args, node=node, **kw: self.exec(node, *args, **kw),
-                ("--orig-src", row["prefix"]),
-                family="ipv6",
-            )
+        prefix = str(belongs(row["prefix"], self.plan["pools"][row["node"]]))
+        for node in (row["cpe"], row["node"], "edge-01", "upstream-01", "internet-01"):
+            for direction in ("--orig-src", "--orig-dst", "--reply-src", "--reply-dst"):
+                scoped_delete(
+                    lambda *args, node=node, **kw: self.exec(node, *args, timeout=3, **kw),
+                    (direction, prefix),
+                    family="ipv6",
+                )
 
     def ads_down(self, row):
         circuit = self.book["subscribers"][row["subscriber"]]
@@ -576,8 +673,32 @@ class IPv6PD:
             if row.get("lease_id"):
                 retire(self.aaa.db, row["lease_id"], time())
         if session:
-            self.file(row["cpe"], "intent.json", "{}\n")
+            self.set_intent(row["cpe"], {})
             self.stop(row["cpe"], "odhcp6c", "/usr/local/sbin/odhcp6c")
+
+    def set_intent(self, cpe, intent):
+        self.exec(
+            cpe,
+            "env",
+            f"PYTHONPATH={LIB}",
+            "python3",
+            "-m",
+            "automation.pd_client",
+            "intent",
+            input_text=json.dumps(intent),
+            timeout=4,
+        )
+
+    def expected_intent(self, row):
+        server = int(row["node"].split("-")[-1])
+        return {
+            "token": row["token"],
+            "pool": self.plan["pools"][row["node"]],
+            "group": row["group"],
+            "ifindex": row["cpe_index"],
+            "server_duid": f"0003001b{server:016x}",
+            "client_duid": row["duid"],
+        }
 
     def start_client(self, row, duid):
         current = self.links(row["node"], row["interface"])
@@ -604,15 +725,8 @@ class IPv6PD:
             str(row["group"]),
             timeout=3,
         )
-        cpe, server = row["cpe"], int(row["node"].split("-")[-1])
-        intent = {
-            "token": row["token"],
-            "pool": self.plan["pools"][row["node"]],
-            "group": row["group"],
-            "ifindex": row["cpe_index"],
-            "server_duid": f"0003001b{server:016x}",
-        }
-        self.file(cpe, "intent.json", json.dumps(intent))
+        cpe = row["cpe"]
+        self.set_intent(cpe, self.expected_intent(row))
         self.command(
             cpe,
             "odhcp6c",
@@ -635,19 +749,6 @@ class IPv6PD:
         cpe, prefix = row["cpe"], row["lan"]
         lan = self.book["subscribers"][row["subscriber"]]["lan"]
         life = ra_lifetimes(row["preferred_until"], row["valid_until"], monotonic())
-        ra = template("cpe/radvd.conf.in", lan=lan, prefix=prefix, dns=row["gateway"], **life)
-        dns = template(
-            "cpe/dnsmasq-ipv6.conf.in",
-            lan=lan,
-            gateway=row["gateway"],
-            simulator=self.plan["simulation"],
-        )
-        for role, binary in (("radvd", "/usr/sbin/radvd"), ("dnsmasq", "/usr/sbin/dnsmasq")):
-            self.stop(cpe, role, binary)
-        self.file(cpe, "radvd.conf", ra)
-        self.file(cpe, "dnsmasq.conf", dns)
-        self.exec(cpe, "/usr/sbin/radvd", "-c", "-C", f"{RUN}/radvd.conf")
-        self.exec(cpe, "/usr/sbin/dnsmasq", "--test", f"--conf-file={RUN}/dnsmasq.conf")
         self.exec(
             cpe,
             "ip",
@@ -661,6 +762,7 @@ class IPv6PD:
             str(life["valid"]),
             "preferred_lft",
             str(life["preferred"]),
+            timeout=3,
         )
         poll(lambda: self.has_address(cpe, lan, row["gateway"]), f"{cpe} gateway DAD", 5)
         self.exec(
@@ -678,11 +780,20 @@ class IPv6PD:
             row["gateway"],
             "proto",
             PROTO,
+            timeout=3,
         )
-        self.command(
+        # Reserve dispatch time for PIO and stop fixed router/RDNSS advertisements
+        # early enough that even the last full lifetime fits the delegation.
+        life = ra_lifetimes(row["preferred_until"], row["valid_until"], monotonic() + 5)
+        ra = template("cpe/radvd.conf.in", lan=lan, prefix=prefix, dns=row["gateway"], **life)
+        deadline = row["valid_until"] - max(life["router"], life["rdnss"]) - 2
+        require(monotonic() < deadline, "delegation too close to expiry for advertisements")
+        self.file(cpe, "radvd.conf", ra)
+        self.exec(cpe, "/usr/sbin/radvd", "-c", "-C", f"{RUN}/radvd.conf", timeout=3)
+        self.refresh_service(
             cpe,
             "radvd",
-            row["valid_until"],
+            deadline,
             "/usr/sbin/radvd",
             "-n",
             "-C",
@@ -690,15 +801,41 @@ class IPv6PD:
             "-p",
             f"{RUN}/radvd.pid",
         )
-        self.command(
+        if not self.process_ready(cpe, "dnsmasq"):
+            dns = template(
+                "cpe/dnsmasq-ipv6.conf.in",
+                lan=lan,
+                gateway=row["gateway"],
+                simulator=self.plan["simulation"],
+            )
+            self.file(cpe, "dnsmasq.conf", dns)
+            self.exec(
+                cpe, "/usr/sbin/dnsmasq", "--test", f"--conf-file={RUN}/dnsmasq.conf", timeout=3
+            )
+        self.refresh_service(
             cpe,
             "dnsmasq",
-            row["valid_until"],
+            row["valid_until"] - 2,
             "/usr/sbin/dnsmasq",
             "--keep-in-foreground",
             f"--conf-file={RUN}/dnsmasq.conf",
             f"--pid-file={RUN}/dnsmasq.pid",
         )
+
+    def refresh_service(self, cpe, role, deadline, executable, *args):
+        pid = self.worker(cpe, role, executable)
+        if pid is None:
+            self.stop(cpe, role, executable)
+            self.command(cpe, role, deadline, executable, *args)
+            return
+        identity = self.remote(cpe, f"{role}.json")
+        require(identity and identity["pid"] == pid, "IPv6 worker identity changed")
+        self.file(cpe, f"{role}-deadline.json", json.dumps({**identity, "deadline": deadline}))
+        if role == "radvd":
+            require(
+                self.worker(cpe, role, executable) == pid, "radvd process changed before reload"
+            )
+            self.exec(cpe, "kill", "-HUP", str(pid), timeout=3)
 
     @staticmethod
     def key(row):
@@ -735,40 +872,98 @@ class IPv6PD:
                     )
             book["rows"].clear()
         book["pending"] = True
-        atomic_json(path, book)
-        duids = json.loads((path.parent / "duids.json").read_text())
         try:
+            atomic_json(path, book)
+            duids = json.loads((path.parent / "duids.json").read_text())
             self.reconcile(fixture, state, book, path, duids)
-        except ERRORS:
+            book["pending"] = False
+            atomic_json(path, book)
+        except (*ERRORS, KeyboardInterrupt):
             self.close_all()
             raise
-        book["pending"] = False
-        atomic_json(path, book)
 
     def reconcile(self, fixture, state, book, path, duids):
         require(
             self.aaa.status()["ready"] and self.simulator(), "IPv6 AAA or simulator unavailable"
         )
         active = book["rows"]
-        for sub in self.book["subscribers"]:
-            row = active.get(sub)
-            target = (
-                self.peer(fixture, sub) if self.aaa.db.subscriber_state(sub) == "active" else None
-            )
-            if row and (not target or self.key(row) != self.key(target)):
-                self.close(row, session=True)
-                if row.get("prefix"):
-                    book["retired"].append(
-                        {key: row[key] for key in ("node", "ifindex", "class", "group", "prefix")}
+        targets = {
+            sub: self.peer(fixture, sub)
+            for sub in self.book["subscribers"]
+            if self.aaa.db.subscriber_state(sub) == "active"
+        }
+        candidates = {}
+        observed_prefixes = []
+        retiring = {}
+        for sub, row in active.items():
+            target = targets.get(sub)
+            if not target or self.key(row) != self.key(target):
+                retiring[sub] = True
+                continue
+            cpe = row["cpe"]
+            running = self.process_ready(cpe, "odhcp6c")
+            if running:
+                try:
+                    intent = self.remote(cpe, "intent.json")
+                    event = self.remote(cpe, "lease.json")
+                    eligible = intent == self.expected_intent(row) and valid_lease(
+                        event, intent, monotonic()
                     )
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    eligible = False
+                if eligible:
+                    observed_prefixes.append(event["prefix"])
+                    if self.installed(row, event["prefix"]):
+                        candidates[sub] = {**event, "route_wall": time(), "route_mono": monotonic()}
+            if not running or (
+                row.get("prefix")
+                and (
+                    "route_wall" not in row
+                    or row["prefix"] != candidates.get(sub, {}).get("prefix")
+                )
+            ):
+                retiring[sub] = not running
+
+        if len(observed_prefixes) != len(set(observed_prefixes)):
+            raise LabError("duplicate live delegated prefix")
+
+        # Retire and verify cleanup for all obsolete rows before any new grant.
+        for sub in retiring:
+            self.gate(active[sub])
+        for sub, session in retiring.items():
+            row = active[sub]
+            self.close(row, session=session)
+            if row.get("prefix"):
+                book["retired"].append(
+                    {key: row[key] for key in ("node", "ifindex", "class", "group", "prefix")}
+                )
+            if session:
                 active.pop(sub)
-                row = None
-                atomic_json(path, book)
+            else:
+                for key in (
+                    "prefix",
+                    "lan",
+                    "gateway",
+                    "lease_id",
+                    "observed",
+                    "observed_wall",
+                    "activated_wall",
+                    "route_wall",
+                    "preferred_until",
+                    "valid_until",
+                    "server",
+                    "iaid",
+                    "proof",
+                    "grant_until",
+                ):
+                    row.pop(key, None)
+            atomic_json(path, book)
+
+        for sub, target in targets.items():
             if not target:
                 continue
-            if row is None:
-                # A reused kernel index with a different accounting identity cannot inherit
-                # even a colliding numeric group within the same BNG namespace.
+            if sub not in active:
+                # A reused ifindex cannot inherit a colliding group from an older PPP identity.
                 require(
                     not any(
                         old["node"] == target["node"]
@@ -783,56 +978,19 @@ class IPv6PD:
                 active[sub] = row
                 atomic_json(path, book)
                 self.start_client(row, duids[sub])
-                continue
-            self.reconcile_one(fixture, state, book, path, row)
+            elif sub in candidates:
+                self.reconcile_one(fixture, state, book, path, active[sub], candidates[sub])
 
-    def reconcile_one(self, fixture, state, book, path, row):
+    def reconcile_one(self, fixture, state, book, path, row, event):
         cpe = row["cpe"]
-        intent = self.remote(cpe, "intent.json")
-        event = self.remote(cpe, "lease.json")
-        running = self.process_ready(cpe, "odhcp6c")
-        if not running or not intent or not valid_lease(event, intent, monotonic()):
-            if row.get("prefix"):
-                self.close(row)
-                for key in (
-                    "prefix",
-                    "lan",
-                    "gateway",
-                    "lease_id",
-                    "observed",
-                    "observed_wall",
-                    "preferred_until",
-                    "valid_until",
-                    "server",
-                ):
-                    row.pop(key, None)
-                atomic_json(path, book)
-            if not running:
-                row["token"] = uuid4().hex
-                atomic_json(path, book)
-                self.start_client(row, row["duid"])
-            return
-        require(
-            row["token"] == intent["token"] == event["token"]
-            and self.installed(row, event["prefix"]),
-            "IA_PD lacks its active BNG route",
-        )
-        if any(
-            other is not row and other.get("prefix") == event["prefix"]
-            for other in book["rows"].values()
-        ):
-            raise LabError("duplicate delegated prefix")
-        if row.get("prefix") != event["prefix"]:
-            if row.get("prefix"):
-                self.close(row)
-                book["retired"].append(
-                    {key: row[key] for key in ("node", "ifindex", "class", "group", "prefix")}
-                )
-            row.pop("activated_wall", None)
-            row.update(lease_id=uuid4().hex, observed_wall=time())
-            fresh = True
-        else:
-            fresh = row.get("observed") != event["observed"]
+        new = "lease_id" not in row
+        fresh = row.get("observed") != event["observed"]
+        if new:
+            row.update(
+                lease_id=uuid4().hex,
+                route_wall=event["route_wall"],
+                observed_wall=event["route_wall"] - (event["route_mono"] - event["observed"]),
+            )
         row.update(
             {
                 key: event[key]
@@ -841,20 +999,30 @@ class IPv6PD:
                     "lan",
                     "gateway",
                     "server",
+                    "iaid",
                     "observed",
                     "preferred_until",
                     "valid_until",
                 )
             }
         )
-        if fresh:
+        if new:
             atomic_json(path, book)
-            # Reusing an address requires empty IPv6 conntrack along the entire path.
             self.gate(row)
             self.conntrack(row)
             self.advertise(row)
             return
+        if fresh:
+            row.pop("proof", None)
+            atomic_json(path, book)
+            self.advertise(row)
+            return
+        if monotonic() + 23 >= row["valid_until"]:
+            row.pop("proof", None)
+            self.gate(row)
+            return
         if not all(self.process_ready(cpe, role) for role in ("radvd", "dnsmasq")):
+            row.pop("proof", None)
             self.gate(row)
             self.advertise(row)
             return
@@ -871,9 +1039,41 @@ class IPv6PD:
         if remaining <= 0:
             self.gate(row)
             return
+        proof = row.pop("proof", None)
+        coverage = None
+        checked_policy = False
+        if proof and check_time < proof["deadline"]:
+            try:
+                deadline = self.verify_lease(row)
+            except ERRORS:
+                # A missing or expired grant cannot seal an interval.
+                self.gate(row)
+            else:
+                checked_policy = True
+                before, wall = monotonic(), time()
+                if before < deadline:
+                    coverage = sealed_coverage(proof, before, wall)
+        if not checked_policy:
+            for node in (row["node"], cpe):
+                require(node in self.policy, f"{node}: IPv6 policy baseline is missing")
+                self.kernel_policy(node, forward=True)
+        remaining = grant_seconds(row["valid_until"], monotonic())
+        if remaining <= 0:
+            self.gate(row)
+            return
+        check_time = monotonic()
         self.gate(row, remaining)
-        self.verify_lease(row)
-        wall = time()
+        deadline = min(self.verify_lease(row), check_time + remaining)
+        verified, wall = monotonic(), time()
+        require(verified < deadline, "IPv6 grants expired before confirmation")
+        remaining_valid = row["valid_until"] - verified
+        row["proof"] = {
+            "segment": uuid4().hex,
+            "wall": wall,
+            "monotonic": verified,
+            "deadline": deadline,
+            "grant_until": wall + deadline - verified,
+        }
         row.setdefault("activated_wall", wall)
         require(
             observe(
@@ -883,11 +1083,13 @@ class IPv6PD:
                 row,
                 {
                     "observed": row["observed_wall"],
+                    "route": row["route_wall"],
                     "activated": row["activated_wall"],
                     "confirmed": wall,
-                    "preferred": wall + row["preferred_until"] - check_time,
-                    "valid": wall + row["valid_until"] - check_time,
+                    "preferred": wall + row["preferred_until"] - verified,
+                    "valid": wall + remaining_valid,
                 },
+                coverage,
             ),
             "IPv6 evidence no longer matches active AAA",
         )
@@ -895,9 +1097,13 @@ class IPv6PD:
         if not row.get("resolver_ready") and self.host_ready(
             row, self.book["subscribers"][row["subscriber"]]
         ):
-            self.resolver(host, row["gateway"])
-            row["resolver_ready"] = True
-        row["grant_until"] = check_time + remaining
+            try:
+                self.resolver(host, row["gateway"])
+            except ERRORS:
+                row["resolver_ready"] = False
+            else:
+                row["resolver_ready"] = True
+        row["grant_until"] = deadline
 
     def has_address(self, node, interface, address):
         return any(
@@ -927,15 +1133,11 @@ class IPv6PD:
             "python3",
             "-c",
             """
-import socket, struct, sys
-packet = bytes.fromhex("11700100000100000000000008696e7465726e6574036c6162047465737400001c0001")
-with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as client:
-    client.settimeout(2)
-    client.connect((sys.argv[1], 53))
-    client.send(packet)
-    response = client.recv(512)
-assert response[:2] == packet[:2] and struct.unpack_from("!H", response, 6)[0] == 1
-assert response[-16:] == socket.inet_pton(socket.AF_INET6, sys.argv[2])
+import sys
+sys.path.insert(0, "/usr/local/lib/isp-cgnat")
+from ipv6_dns import query
+for tcp in (False, True):
+    assert query(sys.argv[1], 53, 28, sys.argv[2], tcp=tcp)
 """,
             gateway,
             self.plan["simulation"],
@@ -949,6 +1151,8 @@ assert response[-16:] == socket.inet_pton(socket.AF_INET6, sys.argv[2])
 
         state = self.cfg()
         self.verify_routes()
+        cgn = self.exec("cgn-01", "cat", "/proc/sys/net/ipv6/conf/all/forwarding", timeout=3)
+        require(cgn.stdout.strip() == "0", "unexpected IPv6 forwarding on CGN")
         journal = json.loads(self.journal(state).read_text())
         healthy = self.simulator() and active(self.instance, "ipv6") and not journal["pending"]
         sessions = {}

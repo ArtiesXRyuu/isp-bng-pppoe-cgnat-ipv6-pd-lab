@@ -700,7 +700,9 @@ def handle_ipv6(path, plan, info, args):
             raise
         return
     if args.action == "pd-lookup":
-        result = lookup(aaa.db, info["instance"], args.prefix, utc_timestamp(args.at))
+        result = lookup(
+            aaa.db, info["instance"], args.prefix, utc_timestamp(args.at), args.uncertainty
+        )
     else:
         fixture = Fixture(path, plan["profile"], rows, execute, docker, aaa=aaa)
         result = ipv6.status(fixture, probe=args.action == "ipv6-status")
@@ -889,6 +891,13 @@ def main():
     parser.add_argument("--cgnat", action="store_true", help="enable Stage 06 on deployment")
     parser.add_argument("--ipv6", action="store_true", help="check Stage 07 preflight")
     parser.add_argument("--prefix", help="delegated /56 for pd-lookup")
+    parser.add_argument(
+        "--uncertainty",
+        type=int,
+        choices=range(31),
+        metavar="SECONDS",
+        help="clock uncertainty for pd-lookup (default 1 second)",
+    )
     parser.add_argument("--external")
     parser.add_argument("--port", type=int)
     parser.add_argument("--protocol", choices=("tcp", "udp"))
@@ -971,8 +980,10 @@ def main():
     if args.action == "pd-lookup":
         if args.prefix is None or args.at is None:
             parser.error("pd-lookup requires --prefix and --at")
-    elif args.prefix is not None:
-        parser.error("--prefix requires pd-lookup")
+        if args.uncertainty is None:
+            args.uncertainty = 1
+    elif args.prefix is not None or args.uncertainty is not None:
+        parser.error("--prefix and --uncertainty require pd-lookup")
     if args.action == "nat-trace":
         if any(value is None for value in (*tracing, args.instance)):
             parser.error("nat-trace requires --external, --port, --protocol, --at and --instance")

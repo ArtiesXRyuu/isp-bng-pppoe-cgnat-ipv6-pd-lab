@@ -368,6 +368,7 @@ class Fixture:
         self.aaa.set_capacity(args.capacity_fixture)
         self.meta.write_text(json.dumps({"phase": "pending"}))
         try:
+            pd_rules = {}
             for bng, info in self.book["bngs"].items():
                 self.exec(bng, "install", "-d", "-m", "0700", RUN_DIR)
                 radius_key, dae_key = self.aaa.bng_material(bng)
@@ -413,10 +414,15 @@ class Fixture:
                     input_text=cpe_rules(circuit, self.simulation, self.services),
                 )
                 if self.ipv6:
-                    from automation.render_ipv6 import cpe_policy
+                    from automation.ipv6_pd import policy_rules
+                    from automation.render_ipv6 import TABLE, cpe_policy
 
                     # Insert IPv6 ahead of the IPv4-only CPE jump.
                     self.exec(node, "nft", "-f", "-", input_text=cpe_policy(self.ipv6, circuit))
+                    live = self.exec(
+                        node, "nft", "-j", "-n", "-y", "list", "table", *TABLE.split(), timeout=4
+                    )
+                    pd_rules[node] = policy_rules(json.loads(live.stdout))
                 self.exec(node, HELPER, "expect-down")
                 # Docker mounts proc/sys read-only. This affects just the owned CPE namespace.
                 namespace_run(self.rows[node], "sysctl", "-w", "net.ipv4.ip_forward=1")
@@ -432,6 +438,10 @@ class Fixture:
                     "via",
                     circuit["lan_local"],
                 )
+            if self.ipv6:
+                from automation.nat_events import atomic_json
+
+                atomic_json(self.path / "ipv6-cpe-policy.json", pd_rules)
             self.meta.write_text(
                 json.dumps(
                     {

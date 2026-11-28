@@ -11,7 +11,8 @@ import pytest
 
 from automation.aaa import AAA
 from automation.ipam.prefix import belongs, lan_subnet
-from automation.ipv6_evidence import exchange, ipv6cp_verified
+from automation.ipv6_evidence import exchange, ipv6cp_verified, withdrawal_verified
+from automation.ipv6_pd import linklocal
 from automation.lifecycle import (
     STATE_ROOT,
     docker,
@@ -93,9 +94,27 @@ def test_v01_real_ppp_ipv6cp_and_dhcpv6_exchange(lab, tmp_path):
             row = poll(lambda sub=sub: live_prefix(pd, sub), "renegotiated IA_PD", 40)
         events = packets[cpe, "wan0"]
         assert prior["duid"] == row["duid"] and prior["class"] != row["class"]
+        assert prior["lease_id"] != row["lease_id"] and prior["token"] != row["token"]
+        with lab_lock(wait=8):
+            before = pd.remote(cpe, "lease.json")
+            pd.exec(
+                cpe,
+                "env",
+                "PYTHONPATH=/usr/local/lib/isp-ipv6",
+                f"ISP_PD_TOKEN={prior['token']}",
+                "python3",
+                "-m",
+                "automation.pd_client",
+                "event",
+                "ppp-lab",
+                "stopped",
+                timeout=4,
+            )
+            assert pd.remote(cpe, "lease.json") == before
+            pd.verify_lease(row)
         (sid,) = {event["sid"] for event in events if event.get("protocol") == "IPv6CP"}
         assert ipv6cp_verified(events, sid)
-        assert exchange(events, row["duid"], row["server"], row["prefix"])
+        assert exchange(events, row["duid"], row["server"], row["prefix"], sid=sid)
         assert pd.installed(row, row["prefix"])
         assert belongs(row["prefix"], pd.plan["pools"][circuit["home"]])
 
@@ -132,14 +151,8 @@ def test_v04_actual_renew_rebind_and_process_recovery(lab, tmp_path):
             32,
         )
     wire = events[cpe, "wan0"]
-    assert any(
-        request.get("dhcpv6_type") == 5
-        and reply.get("dhcpv6_type") == 7
-        and request["xid"] == reply["xid"]
-        and reply.get("server_duid") == renewal["server"]
-        for request in wire
-        for reply in wire
-    )
+    (sid,) = {event["sid"] for event in wire if event.get("client_duid") == renewal["duid"]}
+    assert exchange(wire, renewal["duid"], renewal["server"], renewal["prefix"], sid=sid, request=5)
     assert renewal["valid_until"] > initial["valid_until"]
 
     label = "pd-controlled-rebind"
@@ -162,14 +175,8 @@ def test_v04_actual_renew_rebind_and_process_recovery(lab, tmp_path):
                 40,
             )
         wire = events[cpe, "wan0"]
-        assert any(
-            request.get("dhcpv6_type") == 6
-            and reply.get("dhcpv6_type") == 7
-            and request["xid"] == reply["xid"]
-            and not request.get("server_duid")
-            and reply.get("server_duid") == rebound["server"]
-            for request in wire
-            for reply in wire
+        assert exchange(
+            wire, rebound["duid"], rebound["server"], rebound["prefix"], sid=sid, request=6
         )
     finally:
         with lab_lock(wait=8):
@@ -194,25 +201,33 @@ def test_v04_actual_renew_rebind_and_process_recovery(lab, tmp_path):
             40,
         )
 
+    (router,) = linklocal(pd.addr(cpe, circuit["lan"]))
     with collect(
         tmp_path / "withdrawal", fixture, [(cpe, "wan0"), (cpe, circuit["lan"])], seconds=45
     ) as events:
         with lab_lock(wait=8):
             pd.stop(cpe, "odhcp6c", "/usr/local/sbin/odhcp6c")
+            assert pd.installed(rebound, rebound["prefix"])
+            pd.sync(fixture)
         invoke("pppoe-disconnect", "--apply", "--subscriber", sub)
         poll(
             lambda: not live_prefix(pd, sub) and not pd.installed(rebound, rebound["prefix"]),
             "old BNG route withdrawal",
             25,
         )
-    assert any(
-        packet.get("dhcpv6_type") == 8 and packet.get("client_duid") == rebound["duid"]
-        for packet in events[cpe, "wan0"]
+    wire = events[cpe, "wan0"]
+    releases = {
+        packet["xid"]
+        for packet in wire
+        if packet.get("dhcpv6_type") == 8 and packet.get("client_duid") == rebound["duid"]
+    }
+    assert releases
+    assert not any(
+        packet.get("dhcpv6_type") == 7 and packet.get("xid") in releases for packet in wire
     )
-    stop = events[cpe, circuit["lan"]]
     assert any(
-        row.get("router_lifetime") == 0 and (rebound["lan"], 0, 0, 0xC0) in row.get("pio", [])
-        for row in stop
+        withdrawal_verified(row, str(router), rebound["lan"], rebound["gateway"])
+        for row in events[cpe, circuit["lan"]]
     )
     assert not any(
         hop.get("prefix") == str(IPv6Network(rebound["prefix"]))

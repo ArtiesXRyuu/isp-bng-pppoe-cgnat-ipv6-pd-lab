@@ -75,3 +75,50 @@ def test_ipv6_dns_serves_local_a_and_aaaa_over_udp_and_tcp():
             worker.join(2)
     assert b"\x00\x00" == answer(request.replace(NAME, b"\x07outside\x04test\x00"))[6:8]
     assert answer(b"malformed packet") is None
+
+
+def test_probe_rejects_wrong_id_and_malformed_dns_over_ipv6():
+    from automation.ipv6_dns import query
+
+    with bind("::1", 0, socket.SOCK_DGRAM) as server:
+        server.settimeout(2)
+
+        def responder():
+            for mutate in (
+                lambda value: bytes([value[0] ^ 1]) + value[1:],
+                lambda value: value[:-1],
+                lambda value: value,
+            ):
+                request, peer = server.recvfrom(513)
+                server.sendto(mutate(answer(request)), peer)
+
+        thread = threading.Thread(target=responder)
+        thread.start()
+        try:
+            port = server.getsockname()[1]
+            assert not query("::1", port, 28, "2001:db8:dead:1::10")
+            assert not query("::1", port, 28, "2001:db8:dead:1::10")
+            assert query("::1", port, 28, "2001:db8:dead:1::10")
+        finally:
+            thread.join(3)
+
+
+def test_connected_ipv6_dns_probe_discards_reply_from_wrong_source():
+    from automation.ipv6_dns import query
+
+    with bind("::1", 0, socket.SOCK_DGRAM) as server, bind("::1", 0, socket.SOCK_DGRAM) as wrong:
+        server.settimeout(2)
+
+        def responder():
+            request, peer = server.recvfrom(513)
+            wrong.sendto(answer(request), peer)
+
+        thread = threading.Thread(target=responder)
+        thread.start()
+        try:
+            import pytest
+
+            with pytest.raises(TimeoutError):
+                query("::1", server.getsockname()[1], 28, "2001:db8:dead:1::10")
+        finally:
+            thread.join(3)

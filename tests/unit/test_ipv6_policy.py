@@ -41,3 +41,15 @@ def test_ipv4_canonical_hashes_are_unchanged():
         allocate(inventory, "full").digest
         == "07135312d198dedfcbe2f7ee3e90c17a4e4cd722be585e76c3af976dc67722ab"
     )
+
+
+def test_dad_accepts_unspecified_source_only_for_solicited_node_multicast():
+    _, files = render("smoke", load_inventory())
+    policy = files["cpe-01.nft"]
+    for device in ("lan0", "ppp-lab"):
+        for direction in ("iifname", "oifname"):
+            assert (
+                f'{direction} "{device}" icmpv6 type nd-neighbor-solicit ip6 hoplimit 255 '
+                "ip6 saddr :: ip6 daddr ff02::1:ff00:0/104 accept"
+            ) in policy
+    assert "nd-neighbor-advert } ip6 hoplimit 255 ip6 saddr { fe80::/10, ::" not in policy

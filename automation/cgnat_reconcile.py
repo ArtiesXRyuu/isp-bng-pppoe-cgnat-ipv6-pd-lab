@@ -7,6 +7,7 @@ from automation.runtime import LabError, run
 from automation.stage02 import ROOT
 
 INTERVAL = 5
+LOCK_WAIT = 2
 
 
 def unit(instance, family="cgnat"):
@@ -80,7 +81,7 @@ def cycle(path, expected_instance, family="cgnat"):
     from automation.pppoe import Fixture
 
     try:
-        with lab_lock():
+        with lab_lock(wait=LOCK_WAIT):
             if not path.is_dir():
                 return
             plan, info = load_state(path, path.name)
@@ -106,7 +107,8 @@ def cycle(path, expected_instance, family="cgnat"):
             cgnat.sync(fixture)
     except LabError as exc:
         if isinstance(exc.__cause__, BlockingIOError):
-            return  # Another owned lifecycle operation is in progress. Leases still expire.
+            print(f"{family} reconciliation deferred by the shared lab lock", file=sys.stderr)
+            return  # Kernel lease deadlines remain unchanged.
         raise
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as exc:
         raise LabError(f"{family} reconciliation failed; unrenewed leases expire") from exc

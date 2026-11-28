@@ -294,7 +294,8 @@ def test_forward_upgrade_preserves_historical_accounting(sql):
 
 
 def test_prefix_evidence_is_distinct_from_accounting_start(sql):
-    from datetime import datetime
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import datetime, timedelta
     from types import SimpleNamespace
 
     from automation.ipv6_accounting import lookup, observe, retire
@@ -332,25 +333,74 @@ def test_prefix_evidence_is_distinct_from_accounting_start(sql):
         "duid": "0004" + "d" * 32,
         "server": "0003001b0000000000000001",
         "ifindex": 8,
+        "iaid": 1,
         "group": 0x40000001,
     }
     timing = {
         "observed": start + 5,
         "activated": start + 8,
+        "route": start + 7,
         "confirmed": start + 15,
         "preferred": start + 120,
         "valid": start + 240,
     }
 
-    def result(seconds):
+    def result(seconds, uncertainty=0):
         instant = datetime.fromisoformat(started)
-        from datetime import timedelta
+        return lookup(db, scope, row["prefix"], instant + timedelta(seconds=seconds), uncertainty)
 
-        return lookup(db, scope, row["prefix"], instant + timedelta(seconds=seconds))
+    first = {**timing, "confirmed": timing["activated"]}
+    proof = {
+        "segment": "e" * 32,
+        "starts_at": start + 8,
+        "stops_at": start + 15,
+        "grant_until": start + 24,
+    }
 
     assert result(10)["result"] == "no-match"
     assert not observe(db, scope, deployment, {**row, "class": "wrong"}, timing)
-    assert observe(db, scope, deployment, row, timing)
+    assert observe(db, scope, deployment, row, first)
+    with ThreadPoolExecutor(max_workers=2) as tasks:
+        duplicate = tasks.map(
+            lambda _: observe(db, scope, deployment, row, timing, proof), range(2)
+        )
+        assert list(duplicate) == [True, True]
+    assert sql("SELECT count(*) FROM ipv6_pd_coverage;") == "1"
+    assert not observe(db, scope, deployment, row, first)
+    for change in (
+        {"prefix": "2001:db8:1000:100::/56"},
+        {"class": "different"},
+        {"subscriber": "SUB-002"},
+        {"sid": "dd0111"},
+    ):
+        assert not observe(
+            db, scope, deployment, {**row, **change}, {**timing, "confirmed": start + 16}
+        )
+    for change in (
+        {"prefix": "2001:db8:1000:8000::/56"},
+        {"duid": None},
+    ):
+        bad = {**row, **change, "lease_id": "f" * 32}
+        invalid = SimpleNamespace(
+            psql=lambda statement, role: sql(statement, role=role, allow_failed=True)
+        )
+        assert not observe(invalid, scope, deployment, bad, timing)
+    invalid = SimpleNamespace(
+        psql=lambda statement, role: sql(statement, role=role, allow_failed=True)
+    )
+    assert not observe(
+        invalid, scope, deployment, {**row, "lease_id": "f" * 32}, {**timing, "route": start + 4}
+    )
+    assert sql("UPDATE ipv6_pd_evidence SET iaid=1;", role="isp_provision", allow_failed=True) != 0
+    assert sql("SELECT observe_ipv6_pd('{}');", role="isp_report", allow_failed=True) != 0
+
+    # A fresh observation after a lapse cannot bridge the previous grant timeout.
+    assert observe(db, scope, deployment, row, {**timing, "confirmed": start + 24})
+    assert result(20)["result"] == "incomplete-interval"
+    assert observe(db, scope, deployment, {**row, "lease_id": "f" * 32}, timing)
+    assert result(10)["result"] == "conflicting-allocation"
+    retire(db, "f" * 32, start + 6)
+
     assert result(6)["result"] == "incomplete-interval"
     assert result(8)["result"] == "incomplete-interval"
     assert (
@@ -368,8 +418,11 @@ def test_prefix_evidence_is_distinct_from_accounting_start(sql):
         "class": token,
         "candidates": 1,
     }
+    assert result(9, 1)["result"] == "unique-verified-match"
+    assert result(14, 1)["result"] == "incomplete-interval"
     assert result(15)["result"] == "incomplete-interval"
     assert sql("SELECT * FROM ipv6_pd_evidence;", role="isp_report", allow_failed=True) != 0
     retire(db, row["lease_id"], start + 12)
+    assert not observe(db, scope, deployment, row, {**timing, "confirmed": start + 27})
     assert result(11)["result"] == "unique-verified-match"
     assert result(12)["result"] == "no-match"

@@ -5,6 +5,7 @@ import socket
 import struct
 import threading
 from ipaddress import ip_address
+from secrets import token_bytes
 from time import monotonic
 
 NAME = b"\x08internet\x03lab\x04test\x00"
@@ -85,6 +86,45 @@ def receive(sock, count, until):
             raise EOFError()
         data.extend(block)
     return data
+
+
+def query(address, port, qtype, expected, *, tcp=False):
+    """Probe the exact lab DNS question using a connected IPv6 socket."""
+    question = NAME + struct.pack("!HH", qtype, 1)
+    packet = token_bytes(2) + struct.pack("!5H", 0x0100, 1, 0, 0, 0) + question
+    with socket.socket(socket.AF_INET6, socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM) as sock:
+        sock.settimeout(1)
+        sock.connect((address, port))
+        if tcp:
+            sock.sendall(struct.pack("!H", len(packet)) + packet)
+            deadline = monotonic() + 1
+            (size,) = struct.unpack("!H", receive(sock, 2, deadline))
+            if not 12 <= size <= 512:
+                return False
+            response = receive(sock, size, deadline)
+        else:
+            sock.sendall(packet)
+            response = sock.recv(513)
+    if not 12 <= len(response) <= 512 or response[:2] != packet[:2]:
+        return False
+    flags, count, answers, authority, extra = struct.unpack_from("!5H", response, 2)
+    end = 12 + len(question)
+    if (flags & 0xFA0F) != 0x8000 or (count, answers, authority, extra) != (1, 1, 0, 0):
+        return False
+    if response[12:end] != question:
+        return False
+    owner = response[end:]
+    if owner.startswith(b"\xc0\x0c"):
+        resource = owner[2:]
+    elif owner.startswith(NAME):
+        resource = owner[len(NAME) :]
+    else:
+        return False
+    if len(resource) < 10:
+        return False
+    record_type, record_class, _ttl, width = struct.unpack_from("!HHIH", resource)
+    packed = ip_address(expected).packed
+    return (record_type, record_class, width) == (qtype, 1, len(packed)) and resource[10:] == packed
 
 
 def tcp_exchange(peer):

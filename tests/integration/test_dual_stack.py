@@ -10,9 +10,11 @@ import pytest
 from test_ipv6_pd import lab as stage07_lab
 from test_ipv6_pd import live_prefix
 
+from automation.ipv6_pd import linklocal
 from automation.lifecycle import drop_packets
 from automation.pppoe import poll
 from automation.pppoe_evidence import collect
+from automation.runtime import LabError
 
 pytestmark = pytest.mark.skipif(
     os.getenv("ISP_IPV6_PROFILE") is None, reason="requires opt-in isolated dual-stack runtime"
@@ -24,9 +26,13 @@ UDP = """
 import socket, sys
 with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as client:
     client.settimeout(2)
+    if len(sys.argv) == 5:
+        client.bind((sys.argv[3], int(sys.argv[4])))
     client.connect((sys.argv[1], 9000))
-    client.send(sys.argv[2].encode().ljust(256))
-    print(client.recv(512).decode())
+    for _ in range(3):
+        client.send(sys.argv[2].encode().ljust(256))
+        response = client.recv(512)
+    print(response.decode())
 """
 
 
@@ -86,13 +92,22 @@ def test_v03_actual_native_ipv6_service_and_pmtu(lab, tmp_path):
             from time import sleep
 
             sleep(7)
-        advertised = {
-            address
+        (router,) = linklocal(pd.addr(cpe, circuit["lan"]))
+        assert any(
+            event.get("src_ip") == str(router)
+            and event.get("hop_limit") == 255
+            and 0 < event.get("router_lifetime", 0) <= 18
+            and any(
+                prefix == row["lan"] and flags == 0xC0 and 0 <= preferred <= valid <= 240
+                for prefix, preferred, valid, flags in event.get("pio", [])
+            )
+            and any(
+                dns == row["gateway"] and 0 < lifetime <= 12
+                for dns, lifetime in event.get("rdnss_lifetimes", [])
+            )
             for event in ras[cpe_lan]
-            if event.get("hop_limit") == 255
-            for address in event.get("rdnss", [])
-        }
-        assert row["gateway"] in advertised and pd.test_dns(host, row["gateway"])
+        )
+        assert pd.test_dns(host, row["gateway"])
 
 
 def test_v05_concurrent_ipv4_and_ipv6_with_wrong_prefix_denial(lab, tmp_path):
@@ -241,9 +256,9 @@ def test_v05_edge_rejects_the_other_bng_pool(lab, tmp_path):
 
 
 def test_v05_expired_ipv6_grant_keeps_ipv4_up(lab, tmp_path):
-    from time import sleep
+    from time import monotonic, sleep
 
-    from automation.cgnat_reconcile import stop
+    from automation.cgnat_reconcile import active, start, stop
     from automation.ipv6_pd import GRANT_SECONDS
     from automation.lifecycle import lab_lock
 
@@ -253,22 +268,71 @@ def test_v05_expired_ipv6_grant_keeps_ipv4_up(lab, tmp_path):
     host, cpe = circuit["host"], circuit["cpe"]
     initial = http(fixture, host, pd.plan["simulation"], "6")
     with lab_lock(wait=8):
+        stop(pd.instance)
+    try:
+        assert not active(pd.instance) and active(pd.instance, "ipv6")
+        sleep(GRANT_SECONDS + 2)
+        assert (
+            http(fixture, host, pd.plan["simulation"], "6")["remote_ipv6"] == initial["remote_ipv6"]
+        )
+    finally:
+        with lab_lock(wait=8):
+            start(pd.profile, pd.instance)
+
+    def ipv4_back():
+        try:
+            return http(fixture, host, "203.0.113.10", "4")
+        except LabError:
+            return None
+
+    poll(ipv4_back, "IPv4 grant after timer recovery", 25)
+
+    def remaining():
+        current = live_prefix(pd, row["subscriber"])
+        return current and current["valid_until"] - monotonic() > 65 and current
+
+    poll(remaining, "IPv6 lifetime for expiration fixture", 70)
+    address, simulator = initial["remote_ipv6"], pd.plan["simulation"]
+    port = 49155
+    token = uuid4().hex
+    udp = fixture.exec(host, "python3", "-c", UDP, simulator, token, address, str(port))
+    assert json.loads(udp.stdout)["id"] == token
+    with lab_lock(wait=8):
         stop(pd.instance, "ipv6")
     sleep(GRANT_SECONDS + 2)
     before = drop_packets(fixture.rows[cpe], "ipv6_forward_drop")
-    edge = ("edge-01", "up0")
+    bng_before = drop_packets(fixture.rows[row["node"]], "ipv6_forward_drop")
+    edge, bng, ppp = ("edge-01", "up0"), (row["node"], "edge0"), (cpe, "wan0")
+    reply = """
+import socket, struct, sys
+payload = b"stage07-expired-udp"
+with socket.socket(socket.AF_INET6, socket.SOCK_RAW, socket.IPPROTO_UDP) as sock:
+    sock.bind((sys.argv[1], 0))
+    sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_CHECKSUM, 6)
+    sock.sendto(struct.pack("!4H", 9000, int(sys.argv[3]), 8 + len(payload), 0) + payload,
+                (sys.argv[2], 0))
+"""
     with collect(
-        tmp_path / "expired", fixture, [(cpe, circuit["lan"]), edge], seconds=12
+        tmp_path / "expired", fixture, [(cpe, circuit["lan"]), edge, bng, ppp], seconds=14
     ) as evidence:
-        test = fixture.exec(
-            host, "ping", "-6", "-c", "1", "-W", "1", pd.plan["simulation"], check=False
-        )
+        test = fixture.exec(host, "ping", "-6", "-c", "1", "-W", "1", simulator, check=False)
         assert test.returncode
+        fixture.exec("internet-01", "python3", "-c", reply, simulator, address, str(port))
         assert http(fixture, host, "203.0.113.10", "4")["remote_ipv4"] in {
             "198.51.100.10",
             "198.51.100.11",
         }
-    address = initial["remote_ipv6"]
+
+    def inbound(packet):
+        return (
+            packet.get("src_ip") == simulator
+            and packet.get("dst_ip") == address
+            and packet.get("ports") == [9000, port]
+        )
+
+    assert drop_packets(fixture.rows[row["node"]], "ipv6_forward_drop") > bng_before
+    assert any(inbound(packet) for packet in evidence[bng])
+    assert not any(inbound(packet) for packet in evidence[ppp])
     assert drop_packets(fixture.rows[cpe], "ipv6_forward_drop") > before
     assert any(
         p.get("src_ip") == address and p.get("dst_ip") == pd.plan["simulation"]

@@ -22,7 +22,7 @@ class Delegation:
     valid: int
 
 
-def parse_prefixes(text, pool, iaid=1, lan_index=0):
+def parse_prefixes(text, pool, iaid=1, lan_index=0, *, pd_iaid=None):
     if len(text) > 512 or len(text.split()) != 1:
         raise ValueError("expected exactly one delegated prefix")
     fields = text.split()[0].split(",")
@@ -40,9 +40,15 @@ def parse_prefixes(text, pool, iaid=1, lan_index=0):
         if not sep or key in attributes or key not in {"class", "excluded"}:
             raise ValueError("unexpected PREFIXES attribute")
         attributes[key] = value
-    observed_iaid = attributes.get("class", "00000001")
-    if not re.fullmatch(r"[0-9a-fA-F]{8}", observed_iaid) or int(observed_iaid, 16) != iaid:
-        raise ValueError("unexpected IAID")
+    # Pinned script.c omits class for its default IAID. Only the patched
+    # PD_IAID export independently identifies that bound entry.
+    if pd_iaid is None and "class" not in attributes:
+        raise ValueError("missing observed IAID")
+    for value in (pd_iaid, attributes.get("class")):
+        if value is not None and (
+            not re.fullmatch(r"[0-9a-fA-F]{8}", value) or int(value, 16) != iaid
+        ):
+            raise ValueError("unexpected IAID")
     lan, gateway = lan_subnet(network, lan_index)
     if "excluded" in attributes:
         excluded = IPv6Network(attributes["excluded"], strict=True)

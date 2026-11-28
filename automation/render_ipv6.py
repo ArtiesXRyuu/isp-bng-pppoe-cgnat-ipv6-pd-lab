@@ -16,6 +16,7 @@ MSS = 1432
 ECHO_PAYLOAD = 1444
 ERRORS = "icmpv6 type { destination-unreachable, packet-too-big, time-exceeded, parameter-problem }"
 ND = "icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } ip6 hoplimit 255"
+DAD = "icmpv6 type nd-neighbor-solicit ip6 hoplimit 255 ip6 saddr :: ip6 daddr ff02::1:ff00:0/104"
 MLD = (
     "icmpv6 type { mld-listener-query, mld-listener-report, mld-listener-done, "
     "mld2-listener-report } ip6 hoplimit 1"
@@ -107,9 +108,9 @@ def control(chains, interface):
     for chain, direction in chains:
         yield rule(
             chain,
-            f'{direction}name "{interface}" {ND} '
-            "ip6 saddr { fe80::/10, ::, 2001:db8::/32 } accept",
+            f'{direction}name "{interface}" {ND} ip6 saddr {{ fe80::/10, 2001:db8::/32 }} accept',
         )
+        yield rule(chain, f'{direction}name "{interface}" {DAD} accept')
         yield rule(
             chain, f'{direction}name "{interface}" {MLD} ip6 saddr {{ fe80::/10, :: }} accept'
         )
@@ -126,7 +127,8 @@ def ppp_controls(interface, *, server):
     ):
         path = f'{direction}name "{interface}"'
         rules += [
-            rule(chain, f"{path} {ND} ip6 saddr {{ fe80::/10, :: }} accept"),
+            rule(chain, f"{path} {ND} ip6 saddr fe80::/10 accept"),
+            rule(chain, f"{path} {DAD} accept"),
             rule(chain, f"{path} {MLD} ip6 saddr {{ fe80::/10, :: }} accept"),
             rule(
                 chain,

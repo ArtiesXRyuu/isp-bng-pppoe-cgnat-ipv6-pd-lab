@@ -135,7 +135,7 @@ accel_runtime = ["libpcre2-8-0", "libssl3t64", "util-linux", "conntrack"]
 cpe = ["ppp", "radvd", "dnsmasq", "conntrack", "util-linux", "python3"]
 router = ["frr", "conntrack"]
 cgnat = ["conntrack", "python3", "util-linux"]
-endpoint = ["iperf3", "python3", "curl"]
+endpoint = ["iperf3", "python3", "curl", "conntrack"]
 reason = "Binary package candidates and their transitive dependencies are gated on the verified Ubuntu snapshot."
 
 [stage02.static_tools.shellcheck]

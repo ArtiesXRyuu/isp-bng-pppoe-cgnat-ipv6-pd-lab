@@ -319,10 +319,26 @@ def test_reconciler_rejects_changed_instance_before_discovering_containers(tmp_p
 
     lab = tmp_path / "smoke"
     lab.mkdir()
-    monkeypatch.setattr(lifecycle, "lab_lock", nullcontext)
+    monkeypatch.setattr(lifecycle, "lab_lock", lambda wait=0: nullcontext())
     monkeypatch.setattr(
         lifecycle, "load_state", lambda *args: ({"cgnat": True}, {"instance": "b" * 32})
     )
     monkeypatch.setattr(lifecycle, "owned_containers", lambda *a: pytest.fail("opened replacement"))
     with pytest.raises(LabError, match="reconciler instance changed"):
         cycle(lab, "a" * 32)
+
+
+@pytest.mark.parametrize("family", ["cgnat", "ipv6"])
+def test_family_cycles_use_bounded_lock_contention(family, monkeypatch, capsys):
+    from automation import cgnat_reconcile, lifecycle
+
+    waits = []
+
+    def busy(wait):
+        waits.append(wait)
+        raise LabError("lock busy") from BlockingIOError()
+
+    monkeypatch.setattr(lifecycle, "lab_lock", busy)
+    cgnat_reconcile.cycle(None, "instance", family)
+    assert waits == [2]
+    assert f"{family} reconciliation deferred" in capsys.readouterr().err
