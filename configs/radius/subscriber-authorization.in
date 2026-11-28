@@ -1,0 +1,18 @@
+# Strict tokens are checked before SQL expansion.
+known_nas {
+    if (!&NAS-Identifier || !&NAS-IP-Address || &NAS-IP-Address != &Packet-Src-IP-Address || \
+        &NAS-Identifier !~ /^isp-bng-0[12]$$/) {
+        reject
+    }
+$nas_checks
+}
+
+known_circuit {
+    known_nas
+    if (!&User-Name || &User-Name !~ /^SUB-[0-9]{3}$$/ || \
+        !&Called-Station-Id || &Called-Station-Id !~ /^s[0-9]{1,4}c[0-9]{1,4}$$/ || \
+        !&Calling-Station-Id || &Calling-Station-Id !~ /^[0-9a-fA-F:]{17}$$/ || \
+        !&Acct-Session-Id || &Acct-Session-Id !~ /^[0-9a-fA-F]{1,32}$$/) {
+        reject
+    }
+}

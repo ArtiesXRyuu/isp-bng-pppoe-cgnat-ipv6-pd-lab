@@ -58,3 +58,13 @@ containers, effective NET_ADMIN and NET_RAW, Accel-PPP modules and CLI,
 pppd and its verified plugin path, conntrack, and nftables NAT/MSS syntax.
 The opt-in namespace probe exercises isolated nftables support. Signed
 Ubuntu Snapshot pins remain a prerequisite.
+
+## Stage 05 dependencies
+
+The Stage 05 gate tracks FreeRADIUS 3.2.5 with the Noble security update
+and PostgreSQL 16. Exact binary and transitive package pins come from the
+same signed Ubuntu Snapshot as the existing images. This gate is separate
+from Stage 02 preflight and the final release gate. The BNG build enables
+the pinned Accel-PPP RADIUS and shaper modules and checks the dictionary
+and ELF dependencies. FreeRADIUS and PostgreSQL have separate build
+targets plus the existing image scan and SBOM path.

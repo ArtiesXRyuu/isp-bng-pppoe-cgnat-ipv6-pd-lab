@@ -17,8 +17,8 @@ IMAGE_ROLES = {
     "upstream": "router",
     "host": "endpoint",
     "internet": "endpoint",
-    "aaa": "lifecycle",
-    "database": "lifecycle",
+    "aaa": "aaa",
+    "database": "database",
     "monitoring": "lifecycle",
 }
 

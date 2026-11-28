@@ -84,3 +84,19 @@ after cleanup. See the [capture guide](../architecture/l2-access.md).
 Stage 04 starts only through an explicit local fixture configuration on an
 owned Stage 03 deployment. See the [session lifecycle](../operations/session-lifecycle.md)
 for authorization flags, service commands, captures, and cleanup.
+
+## Stage 05 persistence
+
+The existing deployment ID determines the DB-01 bind path under
+/var/lib/isp-bng-lab/data. Container ownership and the exact bind source
+and destination are verified before services start. Teardown stops
+the owned BNGs first, then FreeRADIUS and PostgreSQL. It retains the
+instance database and its recovery keys outside the disposable state
+directory. Default destroy has no database purge option.
+
+Archive a stopped cluster or use pg_dump with a matching PostgreSQL
+major version and a private credentials file. Verify the backup before
+any operator-managed purge. Failed schema migrations roll back automatically.
+For an applied schema change, use a new forward migration or restore a
+verified backup into isolated storage. Destructive rollback is separate
+from normal migration and destroy commands.

@@ -1,0 +1,88 @@
+server isp_aaa {
+    listen {
+        type = auth
+        ipaddr = $aaa
+        port = 1812
+    }
+    listen {
+        type = acct
+        ipaddr = $aaa
+        port = 1813
+    }
+
+    authorize {
+        known_circuit
+        update control {
+            Tmp-String-0 := "%{sql:SELECT rate FROM radius_authorized($principal)}"
+        }
+        if (&control:Tmp-String-0 !~ /^[0-9]+\/[0-9]+$$/) {
+            reject
+        }
+        sql
+        if ((!ok && !updated) || !&control:Cleartext-Password) {
+            reject
+        }
+        $auth_module
+        if (!&control:Auth-Type) {
+            reject
+        }
+    }
+
+    authenticate {
+        Auth-Type $auth_type {
+            $auth_module
+        }
+    }
+
+    post-auth {
+        update control {
+            Tmp-String-1 := "%{sql:SELECT radius_admit($principal, '%{Acct-Session-Id}')}"
+        }
+        if (&control:Tmp-String-1 !~ /^[0-9a-f]{32}$$/) {
+            reject
+        }
+        update reply {
+            Class := "0x%{control:Tmp-String-1}"
+            Service-Type := Framed-User
+            Framed-Protocol := PPP
+            Framed-Pool := "subscribers"
+            Acct-Interim-Interval := 60
+            Filter-Id := "%{control:Tmp-String-0}"
+        }
+
+        Post-Auth-Type REJECT {
+            # This record contains canonical identifiers only. Request or password
+            # data that fails validation is deliberately absent.
+            if (&User-Name =~ /^SUB-[0-9]{3}$$/ && &NAS-Identifier =~ /^isp-bng-0[12]$$/) {
+                update control {
+                    Tmp-String-1 := "%{sql:SELECT radius_reject('%{User-Name}', '%{Packet-Src-IP-Address}', '%{NAS-Identifier}', '', '', '')}"
+                }
+            }
+        }
+    }
+
+    accounting {
+        known_nas
+        if (&Acct-Status-Type == Accounting-On || &Acct-Status-Type == Accounting-Off) {
+            # These events give no per-session Stop evidence.
+            ok
+            return
+        }
+        known_circuit
+        if (!&Framed-IP-Address || !&Class || \
+            "%{hex:&Class}" !~ /^[0-9a-f]{32}$$/ || \
+            (&Acct-Terminate-Cause && &Acct-Terminate-Cause !~ /^[0-9A-Za-z-]{1,64}$$/) || \
+            (&NAS-Port-Id && &NAS-Port-Id !~ /^[0-9A-Za-z_.-]{1,16}$$/) || \
+            &Acct-Status-Type !~ /^(Start|Interim-Update|Stop)$$/) {
+            reject
+        }
+        update control {
+            Tmp-String-0 := "%{sql:SELECT radius_account('%{Acct-Status-Type}', '%{hex:&Class}', '%{User-Name}', '%{Packet-Src-IP-Address}', '%{NAS-Identifier}', '%{Called-Station-Id}', '%{Calling-Station-Id}', '%{Acct-Session-Id}', '%{Framed-IP-Address}', to_timestamp(COALESCE(NULLIF('%{integer:&Event-Timestamp}', '')::bigint, %l - %{%{Acct-Delay-Time}:-0})), %{%{Acct-Session-Time}:-0}, %{%{Acct-Input-Gigawords}:-0}::numeric * 4294967296 + %{%{Acct-Input-Octets}:-0}, %{%{Acct-Output-Gigawords}:-0}::numeric * 4294967296 + %{%{Acct-Output-Octets}:-0}, '%{Acct-Terminate-Cause}', '%{NAS-Port-Id}')}"
+        }
+        if (&control:Tmp-String-0 != "1") {
+            # Suppress Accounting-Response so the NAS observes failure and retries.
+            do_not_respond
+        }
+        ok
+    }
+}

@@ -94,3 +94,23 @@ six-session capacity run label their results separately. Opt-in smoke
 variants `POOL_TEST=1` and `PAP_TEST=1` exercise the one-address pool and the
 PAP fixture. Default unit checks exercise packet and failure fixtures
 without deploying the lab.
+
+## Stage 05 acceptance
+
+| Case | Required live evidence |
+| --- | --- |
+| A01 | Signed radclient smoke response and actual PPPoE, CHAP, SQL profile and circuit, IPCP and Accounting-Start correlation |
+| A02 | Real reject/discard evidence for incorrect credentials, account, circuit, NAS or secret, and verified absence of PPP admission during dependency loss |
+| A03 | Real Start, Interim-Update and Stop with UTC session identity and bidirectional counters |
+| A04 | Database and FreeRADIUS restart, preserved session and provisioned records, idempotent migrations and seed, and blocked SQL access |
+| A05 | CoA and Disconnect outcomes, NAS shaper checks, post-CoA traffic, CPE cleanup and Accounting-Stop |
+
+The opt-in targets are integration-radius, integration-accounting and
+integration-coa. Use a disposable profile and explicit APPLY=1. SQL
+and FreeRADIUS userspace checks exercise their subsystems separately and
+do not establish PPPoE results.
+
+The userspace PostgreSQL test uses ISP_AAA_TEST_PG_BIN and an unprivileged
+temporary cluster with only a Unix socket. It checks migrations, rollback,
+seed preservation, grants, circuit policy and accounting event ordering
+without a Containerlab deployment.

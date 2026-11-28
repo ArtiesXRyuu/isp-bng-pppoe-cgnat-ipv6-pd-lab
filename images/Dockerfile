@@ -22,21 +22,24 @@ FROM build-tools AS accel-source
 ARG ACCEL_SHA256
 ARG ACCEL_BUILD_PACKAGES
 COPY accel-ppp.tar.gz /tmp/accel-ppp.tar.gz
+COPY accel-radius-reply.patch /tmp/accel-radius-reply.patch
 RUN --mount=type=secret,id=apt_ca,required=true \
     printf '%s\n' "${ACCEL_BUILD_PACKAGES:?}" \
     | APT_CA=/run/secrets/apt_ca xargs -r /usr/local/sbin/isp-apt-snapshot
 RUN printf '%s  /tmp/accel-ppp.tar.gz\n' "${ACCEL_SHA256:?}" | sha256sum --check - \
     && mkdir /src \
     && tar -xzf /tmp/accel-ppp.tar.gz -C /src --strip-components=1 \
+    && patch --batch --fuzz=0 -d /src -p1 < /tmp/accel-radius-reply.patch \
     && grep -Fx 'ADD_SUBDIRECTORY(pppoe)' /src/accel-pppd/ctrl/CMakeLists.txt \
     && printf 'ADD_SUBDIRECTORY(pppoe)\n' > /src/accel-pppd/ctrl/CMakeLists.txt \
     && cmake -S /src -B /build -DCMAKE_INSTALL_PREFIX=/opt/accel-ppp -DLIB_SUFFIX= \
        -DBUILD_IPOE_DRIVER=OFF -DBUILD_VLAN_MON_DRIVER=OFF -DBUILD_PPPOSEQ_DRIVER=OFF \
-       -DBUILD_TESTING=OFF \
+       -DBUILD_TESTING=OFF -DRADIUS=ON -DSHAPER=ON \
     && cmake --build /build --parallel 2 \
     && cmake --install /build \
     && test -x /opt/accel-ppp/sbin/accel-pppd \
-    && test -f /opt/accel-ppp/lib/accel-ppp/libpppoe.so
+    && test -f /opt/accel-ppp/lib/accel-ppp/libpppoe.so \
+    && test -f /opt/accel-ppp/share/accel-ppp/radius/dictionary
 
 FROM build-tools AS odhcp-source
 ARG ODHCP_SHA256
@@ -61,13 +64,14 @@ ENTRYPOINT ["/usr/local/bin/isp-lifecycle"]
 FROM base AS bng
 USER 0:0
 ARG ACCEL_RUNTIME_PACKAGES
+ARG NAS_PACKAGES
 RUN --mount=type=secret,id=apt_ca,required=true \
-    printf '%s\n' "${ACCEL_RUNTIME_PACKAGES:?}" \
+    printf '%s\n' "${ACCEL_RUNTIME_PACKAGES:?} ${NAS_PACKAGES:?}" \
     | APT_CA=/run/secrets/apt_ca xargs -r /usr/local/sbin/isp-apt-snapshot
 COPY --from=accel-source /opt/accel-ppp /opt/accel-ppp
 COPY pppoe/supervise /usr/local/lib/isp-pppoe/supervise
 RUN set -eu; \
-    for module in pppoe auth_chap_md5 auth_pap chap-secrets ippool log_file; do \
+    for module in pppoe auth_chap_md5 auth_pap radius shaper ippool log_file; do \
       test -f "/opt/accel-ppp/lib/accel-ppp/lib$module.so"; \
     done; \
     for file in /opt/accel-ppp/sbin/accel-pppd /opt/accel-ppp/bin/accel-cmd \
@@ -127,3 +131,24 @@ RUN --mount=type=secret,id=apt_ca,required=true \
 USER 65534:65534
 
 FROM base AS lifecycle
+
+FROM base AS aaa
+USER 0:0
+ARG AAA_PACKAGES
+RUN --mount=type=secret,id=apt_ca,required=true \
+    printf '%s\n' "${AAA_PACKAGES:?}" \
+    | APT_CA=/run/secrets/apt_ca xargs -r /usr/local/sbin/isp-apt-snapshot
+RUN command -v freeradius && command -v radclient && command -v radtest \
+    && getent passwd freerad && test -f /usr/lib/freeradius/rlm_sql_postgresql.so \
+    && test -f /usr/lib/freeradius/rlm_chap.so
+USER 65534:65534
+
+FROM base AS database
+USER 0:0
+ARG DATABASE_PACKAGES
+RUN --mount=type=secret,id=apt_ca,required=true \
+    printf '%s\n' "${DATABASE_PACKAGES:?}" \
+    | APT_CA=/run/secrets/apt_ca xargs -r /usr/local/sbin/isp-apt-snapshot
+RUN test -x /usr/lib/postgresql/16/bin/postgres && command -v psql \
+    && command -v pg_isready && command -v pg_dump && getent passwd postgres
+USER 65534:65534

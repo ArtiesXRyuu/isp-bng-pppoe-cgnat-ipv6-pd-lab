@@ -5,7 +5,8 @@ build, and Stage 03 runtime gates have been verified.
 
 ```sh
 make deploy PROFILE=smoke APPLY=1
-scripts/configure-pppoe.sh --profile smoke --apply --local-auth
+scripts/configure-aaa.sh --profile smoke --apply
+scripts/configure-pppoe.sh --profile smoke --apply --aaa
 scripts/session-control.sh connect --profile smoke --subscriber SUB-001 --apply
 make pppoe-status PROFILE=smoke
 scripts/capture-pppoe.sh --profile smoke --subscriber SUB-001 --apply
@@ -46,13 +47,11 @@ errors leave state available for cleanup retry and block readiness. The daemon a
 and IPCP allocations. The owned lab teardown stops workers before deleting
 containers. Failed configuration rolls back the owned deployment.
 
-Fixture passwords are cryptographically generated per instance and written
-through stdin into mode-0600 container files. Accel's backend parses
-three fields (username, password, pool marker); pppd's secrets file binds
-username to the AC's CHAP name. CHAP-MD5 is a lab fixture and provides no
-traffic encryption. The full fixture normally omits SUB-006 on the BNG.
-Separate explicit flags admit the exceptional six-session capacity test or
-select the smoke PAP and exhaustion scenarios.
+Stage 05 stores fixture credentials and account policy in PostgreSQL and
+requires RADIUS before configuring the BNGs. Releases predating Stage 05
+used a temporary NAS-local backend. The current deployment loads no local
+BNG authentication module. See [AAA operations](aaa.md) and
+[credential handling](../security/credential-handling.md).
 
 Capture reconnects the selected CPE to observe real daemon traffic. Its
 default report includes normalized PPPoE, control codes and identifiers,

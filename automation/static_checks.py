@@ -63,6 +63,7 @@ def main():
         env = {**os.environ, "PATH": f"{directory}:{os.environ.get('PATH', '')}"}
         checks = {
             "shellcheck": sorted(ROOT.glob("scripts/*.sh"))
+            + [ROOT / "scripts/subscriberctl"]
             + sorted(ROOT.glob("images/*.sh"))
             + sorted((ROOT / "images/pppoe").iterdir()),
             "hadolint": ["images/Dockerfile"],

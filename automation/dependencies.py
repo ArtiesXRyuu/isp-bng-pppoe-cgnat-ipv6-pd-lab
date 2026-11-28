@@ -14,7 +14,7 @@ import tomllib
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 
-from automation.runtime import SUITES, LabError, gate, run
+from automation.runtime import SUITES, LabError, gate, pinned_packages, run
 from automation.stage02 import ROOT
 
 ORIGIN = "https://snapshot.ubuntu.com/ubuntu/"
@@ -214,10 +214,34 @@ def verify(stage, work, evidence):
         names = sorted({name for group in groups for name in stage["image_packages"][group]})
         images[plan] = simulate(names)
         evidence["package_plans"][plan] = images[plan]
+    if record := stage.get("stage05_packages"):
+        stage05 = {}
+        for role in ("aaa", "database", "nas"):
+            inherited = stage["image_packages"]["common"]
+            if role == "nas":
+                inherited = [*inherited, *stage["image_packages"]["accel_runtime"]]
+            stage05[role] = simulate(sorted(set(inherited + record[role])))
+        radius = pinned_packages(stage05["aaa"], ["freeradius"])[0].split("=", 1)[1]
+        if (
+            not radius.startswith("3.2.")
+            or run(
+                "dpkg",
+                "--compare-versions",
+                radius,
+                "ge",
+                record["freeradius_minimum"],
+                check=False,
+            ).returncode
+        ):
+            raise LabError("FreeRADIUS snapshot candidate lacks the required 3.2 security options")
+        evidence["package_plans"].update({f"stage05-{key}": val for key, val in stage05.items()})
+        images["stage05"] = stage05
     return hashes, host, images
 
 
 def candidate_lock(original, hashes, host, images, timestamp):
+    aaa = images.get("stage05")
+    images = {name: plan for name, plan in images.items() if name != "stage05"}
     values = {
         "apt_snapshot": {"status": "VERIFIED", "inrelease_sha256": hashes, "timestamp": timestamp},
         "host_packages": {"status": "VERIFIED", "resolved": host},
@@ -247,6 +271,19 @@ def candidate_lock(original, hashes, host, images, timestamp):
                 )
             lines.append(f"{key} = {rendered}")
         sections[index] = match[0] + "\n".join(lines).strip("\n") + "\n\n"
+    if aaa is not None:
+        for index, section in enumerate(sections):
+            if not section.startswith("[stage05.packages]\n"):
+                continue
+            lines = [
+                line
+                for line in section.splitlines()
+                if line.split("=", 1)[0].strip() not in {"status", "reason", "resolved"}
+            ]
+            inline = ", ".join(f"{key} = {json.dumps(val)}" for key, val in aaa.items())
+            sections[index] = (
+                "\n".join([*lines, 'status = "VERIFIED"', f"resolved = {{ {inline} }}"]) + "\n\n"
+            )
     candidate = "".join(sections)
     parsed = tomllib.loads(candidate)
     for key, block in values.items():
@@ -254,6 +291,8 @@ def candidate_lock(original, hashes, host, images, timestamp):
             raise LabError(f"candidate lock failed validation for {key}")
     gate(parsed, "images")
     gate(parsed, "host")
+    if aaa is not None:
+        gate(parsed, "aaa")
     return candidate
 
 
@@ -280,7 +319,10 @@ def resolve_locked(lock_path, generated, apply, timestamp):
     candidate_path.unlink(missing_ok=True)
     try:
         original = lock_path.read_text()
-        stage = tomllib.loads(original)["stage02"]
+        locked = tomllib.loads(original)
+        stage = locked["stage02"]
+        if "stage05" in locked:
+            stage["stage05_packages"] = locked["stage05"]["packages"]
         if timestamp is not None:
             stage["apt_snapshot"]["timestamp"] = timestamp
         timestamp = stage["apt_snapshot"]["timestamp"]

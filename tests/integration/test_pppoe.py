@@ -42,7 +42,8 @@ def test_pppoe_runtime():
     invoke("deploy", "--apply")
     instance = json.loads((state / "instance.json").read_text())["instance"]
     try:
-        invoke("configure-pppoe", "--apply", "--local-auth", *flags)
+        invoke("configure-aaa", "--apply", *(["--pap-test"] if "--pap-test" in flags else []))
+        invoke("configure-pppoe", "--apply", "--aaa", *flags)
         invoke("pppoe-test", "--apply")
         invoke("healthcheck")
     finally:

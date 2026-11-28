@@ -1,0 +1,8 @@
+# The six access accounts and profiles come from topology/inventory.yml.
+# These additional SQL accounts have no physical access circuit.
+- username: SUB-007
+  status: suspended
+  profile: basic
+- username: SUB-008
+  status: active
+  profile: basic
