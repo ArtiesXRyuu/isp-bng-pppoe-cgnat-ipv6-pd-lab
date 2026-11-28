@@ -426,3 +426,34 @@ scan Make target returned 2 at the build dependency gate. Trivy 0.76.2
 archive and version verified. Image builds, image scans and SBOM generation
 were not executed. Physical failover, actual RTO and minimum privileges
 are unverified. Stage 10 depends on signed images and runtime S01–S05.
+
+### Stage 09 closure continuation
+
+The second continuation started with commit `2f56e50` on the clean local
+and remote feature branch. It verified the original implementation and found
+that the migration 007 transfer predicate compared a return destination with
+its own home address, rejecting failback. Migration 008 retains the published
+schema history, checks the destination against the outgoing NAS, and requires
+the fence and transfer to belong to the same operation, epoch and circuit set.
+
+The controller now checks the retired NAS again before transfer and before
+opening admission. Loss of the supervisor marker requires independent CLI
+listener and process absence checks. Completion discards obsolete session or
+lease evidence, checks the installed CGN grants, and measures the current
+generation before advancing. SQL upgrade, RADIUS ownership, and controller
+regressions cover these paths.
+
+Closure verification passed 470 unit tests, preserving all 439 Stage 01–08
+cases and all 24 cases from the initial Stage 09 commit. Eight PostgreSQL,
+five FreeRADIUS and one Accel-PPP userspace tests passed. The signed RADIUS
+suite exercised admission on BNG-02 and return to BNG-01. An initial run
+intermittently missed a smoke readiness response. The fixture now matches the
+runtime radclient timeout, and the full rerun passed. Four FRR and eight
+iperf3 reference checks also passed, along with all mandatory static checks
+and both security renders.
+
+Five opt-in cases were collected and skipped. Live S01–S05 and observed
+RTO remain blocked. Preflight and the image-scan Make target exited 2.
+The signed Snapshot resolver and nftables dry-run exited 1 with the same
+proxy and kernel restrictions. Image builds, scans and SBOM generation did
+not run. GitHub's GraphQL PR lookup still returns HTTP 403.

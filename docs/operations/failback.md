@@ -16,3 +16,10 @@ Use the same recovery command for an interrupted failback. Retired IPv4
 addresses remain subject to the 120-second quarantine even if this causes
 the original 60-second recovery target to be missed. Returning from BNG-02
 requires new sessions and Classes, and does not automatically preempt service.
+
+Migration 008 upgrades deployments that already applied migration 007.
+A new ownership operation links its fence, transfer, and open commands to
+the same circuit set. Immediately before transfer and before admission opens,
+the controller rechecks the previous NAS's observed listeners and sessions.
+If the CPE reconnects during verification, recovery discards evidence from the
+old session and measures the current generation before recording success.

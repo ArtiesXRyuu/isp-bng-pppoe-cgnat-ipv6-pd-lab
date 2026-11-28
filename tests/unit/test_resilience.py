@@ -147,3 +147,88 @@ def test_failback_restores_home_and_preserves_static_assignment(scope):
     assert now["subscribers"]["SUB-001"]["active_owner"] == "bng-01"
     assert now["bngs"]["bng-01"]["interfaces"].keys() == {"SUB-001", "SUB-002", "SUB-003"}
     assert now["bngs"]["bng-02"]["interfaces"].keys() == {"SUB-004", "SUB-005", "SUB-006"}
+
+
+@pytest.mark.parametrize("phase", ["transfer", "reconnect"])
+def test_transition_rechecks_old_fencing_before_sql(monkeypatch, phase):
+    from contextlib import nullcontext
+
+    from automation.resilience import controller as module
+
+    monkeypatch.setattr(module, "lab_lock", lambda **_: nullcontext())
+    steps = []
+
+    def verify_fence(row, fixture):
+        steps.append("fence")
+        raise LabError("previous NAS has a listener")
+
+    book = {"bngs": ["bng-01", "bng-02"]}
+    fixture = SimpleNamespace(book=book, listeners_ready=lambda node: True)
+    state = SimpleNamespace(
+        fixture=lambda: fixture,
+        verify_fence=verify_fence,
+        sql=lambda *_: steps.append("sql"),
+    )
+    with pytest.raises(LabError, match="previous NAS"):
+        getattr(Controller, phase)(state, {})
+    assert steps == ["fence"]
+
+
+def test_missing_ppp_supervisor_does_not_hide_a_live_accel_process():
+    def run(_node, program, *_args, **_kwargs):
+        return SimpleNamespace(stdout="accel-pppd\n" if program == "sh" else "")
+
+    fixture = SimpleNamespace(started=lambda node: False, exec=run)
+    with pytest.raises(LabError, match="unowned Accel process"):
+        Controller.discovered(None, fixture, "bng-01")
+
+
+@pytest.mark.parametrize("drift", ["identity", "ipv4_lease", "ipv6_lease", None])
+def test_finalize_preserves_only_current_recovery_evidence(scope, monkeypatch, drift):
+    from contextlib import nullcontext
+
+    from automation.resilience import controller as module
+
+    monkeypatch.setattr(module, "lab_lock", lambda **_: nullcontext())
+    monkeypatch.setattr(module, "monotonic", lambda: 10)
+    path, row = scope
+    subject, address, prefix = "SUB-001", "100.64.0.138", "2001:db8:1234::/56"
+    evidence = {
+        "address": address,
+        "session": "aa",
+        "class": "class",
+        "prefix": prefix,
+        "rto": {"seconds": 48, "met": True},
+    }
+    row.update(stage="VERIFYING", opened=True, completed={subject: evidence})
+    pd = path / "pd.json"
+    lease = {"prefix": prefix, "class": "class", "grant_until": 0 if drift == "ipv6_lease" else 50}
+    pd.write_text(json.dumps({"pending": False, "rows": {subject: lease}}))
+    grant = {"class": "class", "enabled": True, "lease_mono": 0 if drift == "ipv4_lease" else 50}
+    current = {
+        "subscriber": subject,
+        "bng": row["new"],
+        "local": address,
+        "session_identity": "bb" if drift == "identity" else "aa",
+    }
+    fixture = SimpleNamespace(sessions=lambda: [current])
+    controller = SimpleNamespace(
+        path=path,
+        fixture=lambda: fixture,
+        witness_sql=lambda *_, **__: None,
+        verify_fence=lambda *_: None,
+        cgn=SimpleNamespace(
+            load_grants=lambda: {"current": {address: grant}, "pending": False},
+            verify_grants=lambda grants: grants == [grant],
+        ),
+        ipv6=SimpleNamespace(cfg=lambda: None, journal=lambda _: pd),
+        aaa=SimpleNamespace(db=SimpleNamespace(subscriber_state=lambda _: "suspended")),
+    )
+    controller.advance = lambda *args, **kwargs: Controller.advance(controller, *args, **kwargs)
+    assert Controller.finalize(controller, row) is (drift is None)
+    persisted = load_record(path)
+    if drift:
+        assert persisted["stage"] == "VERIFYING" and persisted["completed"] == {}
+    else:
+        assert persisted["stage"] == "RECOVERED"
+        assert persisted["worst_rto_seconds"] == 48

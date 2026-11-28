@@ -83,6 +83,8 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path, profile):
         def send(fields, *, mode="auth", secret_file=key, target=None):
             port = target or (auth_port if mode == "auth" else acct_port)
             payload = "\n".join(f"{name} = {value}" for name, value in fields.items()) + "\n"
+            # Match the runtime probe budget. The pinned client uses wall
+            # seconds for timeouts, so a one-second budget can expire on a tick.
             result = subprocess.run(
                 [
                     radclient,
@@ -94,7 +96,7 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path, profile):
                     "-r",
                     "1",
                     "-t",
-                    "1",
+                    "2",
                     f"127.0.0.1:{port}",
                     mode,
                 ],
@@ -235,15 +237,20 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path, profile):
                     "'100.64.0.138','100.64.0.247');"
                 )
                 instance, operation, fence, epoch = (str(uuid4()) for _ in range(4))
-                for stage, previous, current, nas in (
-                    ("fence", "NULL", fence, "isp-bng-01"),
-                    ("transfer", f"'{fence}'", epoch, "isp-bng-02"),
-                    ("open", f"'{epoch}'", epoch, "isp-bng-02"),
-                ):
-                    sql(
-                        f"SELECT resilience_transition('{instance}','{operation}','{stage}',"
-                        f"{previous},'{current}','{nas}',ARRAY['SUB-001']);"
+
+                def change(operation, stage, previous, current, nas):
+                    prior = f"'{previous}'" if previous else "NULL"
+                    assert (
+                        sql(
+                            f"SELECT resilience_transition('{instance}','{operation}','{stage}',"
+                            f"{prior},'{current}','{nas}',ARRAY['SUB-001']);"
+                        )
+                        == "1"
                     )
+
+                change(operation, "fence", None, fence, "isp-bng-01")
+                change(operation, "transfer", fence, epoch, "isp-bng-02")
+                change(operation, "open", epoch, epoch, "isp-bng-02")
                 assert "Access-Accept" in send(active_request, secret_file=secondary_key)[1]
                 assert "Access-Reject" in send({**auth, "Acct-Session-Id": "a123abd0"})[1]
                 suspended = next(row for row in plan["circuits"] if row[0] == "SUB-006")
@@ -256,6 +263,15 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path, profile):
                     "CHAP-Password": f'"{secret}"',
                 }
                 assert "Access-Reject" in send(request, secret_file=secondary_key)[1]
+                return_op, return_fence, home_epoch = (str(uuid4()) for _ in range(3))
+                change(return_op, "fence", epoch, return_fence, "isp-bng-02")
+                change(return_op, "transfer", return_fence, home_epoch, "isp-bng-01")
+                home_request = {**auth, "Acct-Session-Id": "a123abd1"}
+                assert "Access-Reject" in send(home_request)[1]
+                change(return_op, "open", home_epoch, home_epoch, "isp-bng-01")
+                assert "Access-Accept" in send(home_request)[1]
+                standby_request = {**active_request, "Acct-Session-Id": "b123abd2"}
+                assert "Access-Reject" in send(standby_request, secret_file=secondary_key)[1]
             pg.stop()
             assert 'Reply-Message = "isp-aaa-ready"' not in send(probe)[1]
             assert "Access-Accept" not in send({**auth, "Acct-Session-Id": "a123abcf"})[1]

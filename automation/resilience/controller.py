@@ -239,8 +239,33 @@ class Controller:
             # establish shutdown. Failure to execute either probe is not fencing.
             result = fixture.exec(node, "ss", "-H", "-lnt", "sport", "=", ":2001", timeout=3)
             require(not result.stdout.strip(), f"{node}: unowned Accel CLI listener")
+            process = fixture.exec(
+                node,
+                "sh",
+                "-ec",
+                "for p in /proc/[0-9]*/comm; do "
+                'name=$(cat "$p" 2>/dev/null) || continue; '
+                '[ "$name" != accel-pppd ] || printf "%s\n" "$name"; done; true',
+                timeout=3,
+            )
+            require(not process.stdout.strip(), f"{node}: unowned Accel process")
             return set()
         return listen_interfaces(fixture.cmd(node, "pppoe", "interface", "show"))
+
+    def verify_fence(self, row, fixture):
+        old = row["old"]
+        keep = fixture.book["bngs"][old]["interfaces"]
+        expected = {terminal for sub, terminal in keep.items() if sub not in row["subjects"]}
+        require(
+            self.discovered(fixture, old) == expected,
+            "old discovery has not been definitively fenced",
+        )
+        if fixture.started(old):
+            sessions = parse_sessions(fixture.cmd(old, "show", "sessions", ",".join(COLUMNS)))
+            require(
+                not any(item["username"] in row["subjects"] for item in sessions),
+                "old NAS still has a selected session",
+            )
 
     def fence(self, row):
         with lab_lock(wait=8), execution_budget(14):
@@ -265,16 +290,7 @@ class Controller:
             fixture.exec(cpe, HELPER, "expect-down", timeout=4)
             fixture.stop(cpe)
         with lab_lock(wait=8), execution_budget(14):
-            require(
-                self.discovered(fixture, old) == set(keep.values()),
-                "old discovery has not been definitively fenced",
-            )
-            if keep:
-                current = parse_sessions(fixture.cmd(old, "show", "sessions", ",".join(COLUMNS)))
-                require(
-                    not any(item["username"] in row["subjects"] for item in current),
-                    "old NAS still has a selected session",
-                )
+            self.verify_fence(row, fixture)
             require(
                 all(fixture.disconnected(sub) for sub in row["subjects"]),
                 "old CPE session or NAT state remains",
@@ -328,7 +344,8 @@ class Controller:
         atomic_json(journal, state)
 
     def transfer(self, row):
-        with lab_lock(wait=8), execution_budget(10):
+        with lab_lock(wait=8), execution_budget(14):
+            self.verify_fence(row, self.fixture())
             self.sql(row, "transfer")
             self.witness_sql(row, enabled=False)
             self.advance(row, "OWNER_TRANSFERRED")
@@ -351,7 +368,8 @@ class Controller:
             else:
                 fixture.start(node, "bng")
         poll(
-            lambda: self.discovered(fixture, node) == set(wanted.values()),
+            lambda: fixture.started(node)
+            and self.discovered(fixture, node) == set(wanted.values()),
             "new NAS discovery readback",
             10,
         )
@@ -365,6 +383,7 @@ class Controller:
                 all(fixture.listeners_ready(node) for node in fixture.book["bngs"]),
                 "discovery state changed before opening admission",
             )
+            self.verify_fence(row, fixture)
             self.sql(row, "open")
             self.witness_sql(row, enabled=True)
             self.advance(row, "RECONNECTING", opened=True)
@@ -467,6 +486,59 @@ class Controller:
         except CHECK_ERRORS:
             return None
 
+    def finalize(self, row):
+        with lab_lock(wait=8), execution_budget(19):
+            fixture = self.fixture()
+            self.witness_sql(row, enabled=True)
+            self.verify_fence(row, fixture)
+            active = {item["subscriber"]: item for item in fixture.sessions()}
+            pd = json.loads(self.ipv6.journal(self.ipv6.cfg()).read_text())
+            if pd["pending"]:
+                return False
+            delegations = [item["prefix"] for item in pd["rows"].values() if item.get("prefix")]
+            require(len(delegations) == len(set(delegations)), "duplicate delegated prefix")
+
+            cgnat = self.cgn.load_grants()
+            if cgnat["pending"]:
+                return False
+            grants = cgnat["current"]
+            now = monotonic()
+            stale = []
+            for sub, evidence in row["completed"].items():
+                session = active.get(sub, {})
+                delegation = pd["rows"].get(sub, {})
+                grant = grants.get(evidence["address"], {})
+                if (
+                    session.get("bng") != row["new"]
+                    or session.get("session_identity") != evidence["session"]
+                    or session.get("local") != evidence["address"]
+                    or delegation.get("prefix") != evidence["prefix"]
+                    or delegation.get("class") != evidence["class"]
+                    or delegation.get("grant_until", 0) <= now
+                    or grant.get("class") != evidence["class"]
+                    or not grant.get("enabled")
+                    or grant.get("lease_mono", 0) <= now
+                ):
+                    stale.append(sub)
+            if stale:
+                for sub in stale:
+                    del row["completed"][sub]
+                save_record(self.path, row)
+                return False
+
+            self.cgn.verify_grants([grant for grant in grants.values() if grant["enabled"]])
+            require(
+                "SUB-006" not in active and self.aaa.db.subscriber_state("SUB-006") == "suspended",
+                "suspended subscriber must remain disabled",
+            )
+            self.advance(
+                row,
+                "RECOVERED",
+                worst_rto_seconds=max(item["rto"]["seconds"] for item in row["completed"].values()),
+                rto_met=all(item["rto"]["met"] for item in row["completed"].values()),
+            )
+            return True
+
     def verify(self, row):
         def ready():
             for sub in row["old_sessions"]:
@@ -475,41 +547,9 @@ class Controller:
                     if evidence:
                         row["completed"][sub] = evidence
                 save_record(self.path, row)
-            return row["completed"].keys() == row["old_sessions"].keys()
+            return row["completed"].keys() == row["old_sessions"].keys() and self.finalize(row)
 
         poll(ready, "actual dual-stack subscriber service recovery", 150)
-        with lab_lock(wait=8), execution_budget(12):
-            fixture = self.fixture()
-            sessions = fixture.sessions()
-            active = {item["subscriber"]: item for item in sessions}
-            pd = json.loads(self.ipv6.journal(self.ipv6.cfg()).read_text())
-            delegations = [item["prefix"] for item in pd["rows"].values() if item.get("prefix")]
-            require(
-                not pd["pending"] and len(delegations) == len(set(delegations)),
-                "pending or duplicate delegated prefix",
-            )
-            require(
-                all(
-                    active[sub]["bng"] == row["new"]
-                    and active[sub]["session_identity"] == item["session"]
-                    and active[sub]["local"] == item["address"]
-                    and pd["rows"][sub]["prefix"] == item["prefix"]
-                    and pd["rows"][sub]["class"] == item["class"]
-                    for sub, item in row["completed"].items()
-                ),
-                "duplicate or migrated recovery session",
-            )
-            require(
-                "SUB-006" not in active and self.aaa.db.subscriber_state("SUB-006") == "suspended",
-                "suspended subscriber must remain disabled",
-            )
-            value = max(item["rto"]["seconds"] for item in row["completed"].values())
-            self.advance(
-                row,
-                "RECOVERED",
-                worst_rto_seconds=value,
-                rto_met=all(item["rto"]["met"] for item in row["completed"].values()),
-            )
 
     def run(self, row):
         handlers = {

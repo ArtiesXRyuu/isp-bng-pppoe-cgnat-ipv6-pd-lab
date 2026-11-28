@@ -56,8 +56,8 @@ def load_record(path):
             or sorted(set(subjects)) != subjects
             or any(not re.fullmatch(r"SUB-[0-9]{3}", sub) for sub in subjects)
             or type(value["opened"]) is not bool
-            or value["stage"] == "RECOVERED"
-            and not value["opened"]
+            or value["opened"] != (STAGES.index(value["stage"]) >= STAGES.index("RECONNECTING"))
+            or len({value["prior_epoch"], value["fence_epoch"], value["epoch"]}) != 3
         ):
             raise ValueError("circuit set")
     except (OSError, KeyError, ValueError, TypeError) as exc:
