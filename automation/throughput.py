@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from ipaddress import ip_address, ip_network
 from time import monotonic
 from uuid import uuid4
 
@@ -33,6 +34,7 @@ SESSION_KEYS = (
     "ipv4",
     "delegated_prefix",
     "pd_generation",
+    "policy_revision",
 )
 
 
@@ -59,7 +61,7 @@ class Trial:
 
 
 @contextmanager
-def reserve(path):
+def reserve(path, *, recovery=False):
     with os.fdopen(
         os.open(path / "stage08.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+"
     ) as handle:
@@ -67,7 +69,18 @@ def reserve(path):
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise LabError("the owned deployment has an active Stage 08 measurement") from exc
+        if not recovery and (path / "stage08-plan.json").exists():
+            require(plan_record(path)["state"] == "complete", "benchmark plan recovery is pending")
         yield
+
+
+def plan_record(path):
+    record = json.loads((path / "stage08-plan.json").read_text())
+    require(
+        isinstance(record, dict) and record.get("state") in {"pending", "complete"},
+        "invalid benchmark recovery journal",
+    )
+    return record
 
 
 def mutation_available(path):
@@ -98,8 +111,6 @@ def parse_measurement(raw, trial, *, duration=DURATION, omit=OMIT):
     ) != (trial.protocol, int(trial.direction == "download"), trial.streams, duration, omit):
         raise ValueError("iperf3 output belongs to a different scenario")
     destination = start["connected"][0]["remote_host"]
-    from ipaddress import ip_address
-
     if ip_address(destination).version != trial.family:
         raise ValueError("iperf3 address family differs")
     connection = start["connecting_to"]
@@ -139,6 +150,110 @@ def parse_measurement(raw, trial, *, duration=DURATION, omit=OMIT):
     if min(result["sender_bytes"], result["receiver_bytes"]) <= 0:
         raise ValueError("iperf3 did not transport application data")
     return result
+
+
+def intervals(document, *, sender, omitted):
+    measured, warmup = [], 0
+    warmed = 0.0
+    for item in document["intervals"]:
+        row = item["sum"]
+        start, stop = (metric(row, key) for key in ("start", "end"))
+        require(
+            stop > start and row["sender"] is sender and type(row["omitted"]) is bool,
+            "iperf3 interval direction or duration is invalid",
+        )
+        size = metric(row, "bytes")
+        require(type(size) is int, "iperf3 interval byte counter is invalid")
+        if row["omitted"]:
+            require(not measured and abs(start - warmed) < 0.06, "incorrect omitted intervals")
+            warmed = stop
+            warmup += size
+        else:
+            previous = measured[-1][1] if measured else 0
+            require(abs(start - previous) < 0.06, "missing or duplicate measured interval")
+            measured.append([start, stop, size])
+    require(measured and abs(warmed - omitted) < 0.25, "insufficient interval or warm-up data")
+    return measured, warmup, warmed
+
+
+def timed_measurement(raw, trial, launched, finished, *, duration=DURATION, omit=OMIT):
+    result = parse_measurement(raw, trial, duration=duration, omit=omit)
+    data = json.loads(raw)
+    remote = data["server_output_json"]
+    require(not remote.get("error"), "iperf3 server did not complete the measurement")
+    reverse = trial.direction == "download"
+    sent, swarm, _ = intervals(remote if reverse else data, sender=True, omitted=omit)
+    received, rwarm, warmed = intervals(data if reverse else remote, sender=False, omitted=omit)
+    require(
+        min(sent[-1][1], received[-1][1]) >= duration - 0.75
+        and max(sent[-1][1], received[-1][1]) <= duration + 1.5,
+        "measured bins differ from the intended duration",
+    )
+    connections = data["start"]["connected"]
+    sources = {row["local_host"] for row in connections}
+    require(
+        len(connections) == trial.streams
+        and len(sources) == 1
+        and all(
+            row["remote_host"] == result["target"] and row["remote_port"] == result["port"]
+            for row in connections
+        ),
+        "iperf3 streams do not share the expected source and destination",
+    )
+    server = remote["start"]["connected"]
+    require(
+        len(server) == trial.streams
+        and all(
+            row["local_host"] == result["target"] and row["local_port"] == result["port"]
+            for row in server
+        ),
+        "iperf3 server stream identity differs",
+    )
+    # Work with a timing envelope around the receiver phase. It includes
+    # connect, remote startup, flush and process-exit uncertainty.
+    earliest = launched + warmed - 0.05
+    latest = finished - received[-1][1] + 0.05
+    require(earliest <= latest and finished > launched, "iperf3 clock or duration is inconsistent")
+    result.update(
+        source=sources.pop(),
+        server_peers=sorted({row["remote_host"] for row in server}),
+        launched=launched,
+        finished=finished,
+        omitted=omit,
+        earliest_measurement_start=earliest,
+        latest_measurement_start=latest,
+        measured_interval_start=[earliest + received[0][0], latest + received[0][0]],
+        measured_interval_end=[earliest + received[-1][1], latest + received[-1][1]],
+        receiver_intervals=received,
+        sender_intervals=sent,
+        sender_warmup_bytes=swarm,
+        receiver_warmup_bytes=rwarm,
+    )
+    return result
+
+
+def shared_goodput(rows):
+    left = max(row["measured_interval_start"][1] for row in rows)
+    right = min(row["measured_interval_end"][0] for row in rows)
+    elapsed = right - left
+    threshold = 0.8 * min(row["seconds"] for row in rows)
+    if elapsed < threshold:
+        return None
+    lower = upper = 0
+    for row in rows:
+        first, last = row["earliest_measurement_start"], row["latest_measurement_start"]
+        for start, end, size in row["receiver_intervals"]:
+            if first + start >= left and last + end <= right:
+                lower += size
+            if last + end > left and first + start < right:
+                upper += size
+    return {
+        "start": left,
+        "end": right,
+        "seconds": elapsed,
+        "lower_bps": 8 * lower / elapsed,
+        "upper_bps": 8 * upper / elapsed,
+    }
 
 
 def classify(values, target, capacity, *, enforced, measured, blocked=False, contended=False):
@@ -188,6 +303,10 @@ def summarize(repetitions, baseline):
     baseline_rate = None
     if baseline is not None:
         require(baseline["instance"] == first["instance"], "capacity belongs to a different lab")
+        if baseline.get("scope") == "transit":
+            require(
+                baseline.get("generation") == first["generation"], "obsolete transit diagnostic"
+            )
         require(
             baseline["trial"]["direction"] == trials[0]["direction"]
             and baseline["trial"]["streams"] == trials[0]["streams"]
@@ -195,20 +314,53 @@ def summarize(repetitions, baseline):
             "capacity was measured for a different direction or service path",
         )
         baseline_rate = baseline["receiver_bps"]
+    diagnostic = baseline_rate
+    if baseline and baseline.get("scope") == "subscriber":
+        require(
+            baseline.get("generation") == first["generation"]
+            and baseline.get("session") == first["session"]
+            and baseline["trial"]["protocol"] == trials[0]["protocol"]
+            and baseline["trial"]["family"] == trials[0]["family"]
+            and len(trials) == 1,
+            "capacity belongs to another generation, protocol or path",
+        )
+    else:
+        baseline_rate = None
+    shared = [shared_goodput(group) for group in repetitions] if len(trials) == 2 else None
+    if shared is not None and any(window is None for window in shared):
+        return {
+            "status": "INCONCLUSIVE",
+            "reason": "insufficient measured dual-stack overlap",
+            "shared_intervals": shared,
+        }
     contended = any(
         cpu["throttled_usec"] > 250_000
+        or cpu.get("memory_pressure_events", 0) > 0
         or (cpu["quota"] is not None and cpu["cores"] >= 0.95 * cpu["quota"] / cpu["period"])
         for row in records
         for cpu in row["cpu"].values()
     )
+    values = (
+        [window["lower_bps"] for window in shared]
+        if shared is not None
+        else [group[0]["receiver_bps"] for group in repetitions]
+    )
     result = classify(
-        [sum(row["receiver_bps"] for row in group) for group in repetitions],
+        values,
         target,
         baseline_rate,
         enforced=True,
         measured=True,
         contended=contended,
     )
+    if (
+        shared
+        and result["status"] == "PASS"
+        and any(window["upper_bps"] > target * 1.15 for window in shared)
+    ):
+        result.update(
+            status="INCONCLUSIVE", reason="receiver interval uncertainty crosses tolerance"
+        )
     return {
         **result,
         "session": first["session"],
@@ -216,6 +368,8 @@ def summarize(repetitions, baseline):
         "offered_bps": [trial["offered_bps"] for trial in trials],
         "capacity_raw": baseline.get("raw") if baseline else None,
         "capacity_method": baseline.get("method") if baseline else None,
+        "diagnostic_capacity_bps": diagnostic if baseline_rate is None else None,
+        "shared_intervals": shared,
     }
 
 
@@ -223,6 +377,7 @@ def iperf_arguments(address, port, trial, duration=DURATION, omit=OMIT):
     return (
         "iperf3",
         "-J",
+        "--get-server-output",
         f"-{trial.family}",
         "-c",
         address,
@@ -252,6 +407,10 @@ def expect_same_session(before, after):
 
 
 def tc_delta(before, after):
+    require(
+        before["tc"].get("identity") == after["tc"].get("identity"),
+        "tc action or qdisc identity changed during measurement",
+    )
     delta = {}
     for direction in ("downstream", "upstream"):
         prior, current = before["tc"][direction], after["tc"][direction]
@@ -261,6 +420,41 @@ def tc_delta(before, after):
             delta[direction][key] = current[key] - prior[key]
         require(delta[direction]["bytes"] > 0, "tc counters did not observe the trial")
     return delta
+
+
+def correlate_counters(rows, trials, delta):
+    direction = trials[0].direction
+    require(all(trial.direction == direction for trial in trials), "measurement direction changed")
+    active = delta["upstream" if direction == "upload" else "downstream"]
+    # tc includes transport headers, the omit interval and retry traffic.
+    # Bound uncaptured lab background to 256 KiB and up to 128 bytes per packet.
+    measured = sum(
+        row["sender_bytes" if direction == "upload" else "receiver_bytes"] for row in rows
+    )
+    wire = sum(
+        sum(
+            interval[2]
+            for interval in row[
+                "sender_intervals" if direction == "upload" else "receiver_intervals"
+            ]
+        )
+        + row["sender_warmup_bytes" if direction == "upload" else "receiver_warmup_bytes"]
+        + row.get("retransmissions", 0) * 1492
+        for row in rows
+    )
+    require(
+        active["packets"] > 0
+        and measured * 0.95
+        <= active["bytes"]
+        <= max(wire, measured) + active["packets"] * 128 + 262144,
+        "tc byte and packet counters do not agree with the measured HOST path",
+    )
+    if all(trial.protocol == "udp" for trial in trials):
+        missing = sum(row["lost_packets"] for row in rows)
+        require(
+            direction != "upload" or missing == 0 or active["drops"] > 0,
+            "UDP loss lacks upstream policing counter evidence",
+        )
 
 
 class Bench:
@@ -305,30 +499,41 @@ class Bench:
             verify_container(row, plan["nodes"][node], info["image_ids"], plan)
         require(self.bgp.state()["phase"] == "configured", "BGP configuration is pending")
 
-    def run_raw(self, host, address, port, trial):
+    def run_raw(self, host, address, port, trial, *, window=False):
         started = datetime.now(UTC).isoformat()
         name = uuid4().hex
         path = self.output / f"{name}.raw.json"
-        try:
-            result = self.execute(
-                self.rows[host],
-                *iperf_arguments(address, port, trial),
-                check=False,
-                timeout=TIMEOUT,
+        args = iperf_arguments(address, port, trial)
+        if window:
+            wrapper = (
+                "import json, subprocess, sys, time\n"
+                "start = time.monotonic()\n"
+                "r = subprocess.run(sys.argv[1:], capture_output=True, text=True, timeout=35)\n"
+                "print(json.dumps([start, time.monotonic(), r.stdout]))\n"
+                "raise SystemExit(r.returncode)\n"
             )
+            args = ("python3", "-c", wrapper, *args)
+        try:
+            result = self.execute(self.rows[host], *args, check=False, timeout=TIMEOUT)
         except subprocess.TimeoutExpired as exc:
             atomic_json(
                 self.output / f"{name}.failure.json",
                 {"started": started, "trial": asdict(trial), "status": "timeout"},
             )
             raise LabError("iperf3 client timed out") from exc
-        path.write_text(result.stdout)
+        atomic_json(
+            path, {"stdout": result.stdout, "exit": result.returncode, "timestamp": started}
+        )
         atomic_json(
             self.output / f"{name}.process.json",
             {"started": started, "exit": result.returncode, "trial": asdict(trial)},
         )
         require(result.returncode == 0, "iperf3 client exited unsuccessfully")
-        observed = parse_measurement(result.stdout, trial)
+        if window:
+            launched, finished, raw = json.loads(result.stdout)
+            observed = timed_measurement(raw, trial, launched, finished)
+        else:
+            observed = parse_measurement(result.stdout, trial)
         require(
             observed["target"] == address and observed["port"] == port,
             "iperf3 used an unexpected peer or port",
@@ -342,16 +547,28 @@ class Bench:
                 self.rows[node],
                 "cat",
                 "/sys/fs/cgroup/cpu.stat",
-                "/sys/fs/cgroup/cpu.max",
                 timeout=3,
             ).stdout.splitlines()
-            quota, period = raw[-1].split()
-            pairs = dict(line.split() for line in raw[:-1])
+            limits = self.execute(
+                self.rows[node],
+                "cat",
+                "/sys/fs/cgroup/cpu.max",
+                "/sys/fs/cgroup/memory.current",
+                "/sys/fs/cgroup/memory.max",
+                "/sys/fs/cgroup/memory.events",
+                timeout=3,
+            ).stdout.splitlines()
+            quota, period = limits[0].split()
+            pairs = dict(line.split() for line in raw)
+            events = dict(line.split() for line in limits[3:])
             values[node] = {
                 "usage_usec": int(pairs["usage_usec"]),
                 "throttled_usec": int(pairs["throttled_usec"]),
                 "quota": None if quota == "max" else int(quota),
                 "period": int(period),
+                "memory_current": int(limits[1]),
+                "memory_limit": None if limits[2] == "max" else int(limits[2]),
+                "memory_events": sum(int(events[name]) for name in ("high", "max", "oom")),
             }
         return values
 
@@ -370,7 +587,17 @@ class Bench:
             and prefix.get("grant_until", 0) > monotonic(),
             "no verified native IPv6 prefix",
         )
-        return {**row, "delegated_prefix": prefix["prefix"], "pd_generation": prefix["lease_id"]}
+        revision = policy_revision(self.aaa.db, subscriber)
+        require(
+            revision["profile"] == row["profile"], "subscriber policy changed during inspection"
+        )
+        return {
+            **row,
+            "policy_revision": revision["revision"],
+            "delegated_prefix": prefix["prefix"],
+            "pd_generation": prefix["lease_id"],
+            "lan": prefix["lan"],
+        }
 
     def reconnect(self, subscriber):
         import sys
@@ -398,6 +625,7 @@ class Bench:
         require(result.returncode == 0, "controlled subscriber reconnect failed")
 
     def restore_plan(self, subscriber, profile):
+        from automation.lifecycle import lab_lock
         from automation.qos import ERRORS
 
         def ready():
@@ -412,6 +640,8 @@ class Bench:
         try:
             poll(ready, "restored plan on existing session", 12)
         except LabError:
+            with lab_lock(wait=8):
+                self.verify()
             self.reconnect(subscriber)
             poll(ready, "restored plan on new session", 45)
 
@@ -426,13 +656,24 @@ class Bench:
         with lab_lock(wait=8):
             self.verify()
             before = self.subscriber_evidence(subscriber)
-            nodes = [host, before["nas"], "cgn-01", "edge-01", "upstream-01", "internet-01"]
+            circuit = self.fixture.book["subscribers"][subscriber]
+            nodes = [
+                host,
+                circuit["cpe"],
+                before["nas"],
+                "cgn-01",
+                "edge-01",
+                "upstream-01",
+                "internet-01",
+            ]
             resources = self.host_resources(nodes)
         started = monotonic()
         with ThreadPoolExecutor(max_workers=len(trials)) as pool:
             measurements = list(
                 pool.map(
-                    lambda trial: self.run_raw(host, self.targets[trial.family], PORT, trial),
+                    lambda trial: self.run_raw(
+                        host, self.targets[trial.family], PORT, trial, window=True
+                    ),
                     trials,
                 )
             )
@@ -441,8 +682,35 @@ class Bench:
             after = self.subscriber_evidence(subscriber)
             expect_same_session(before, after)
             delta = tc_delta(before, after)
+            for row, trial in zip(measurements, trials, strict=True):
+                source = ip_address(row["source"])
+                if trial.family == 4:
+                    require(source == ip_address(circuit["host_ip"]), "unexpected IPv4 HOST source")
+                    require(
+                        set(row["server_peers"]) <= {"198.51.100.10", "198.51.100.11"},
+                        "unexpected NAT444 source at simulator",
+                    )
+                else:
+                    require(
+                        source in ip_network(before["lan"])
+                        and row["server_peers"] == [str(source)],
+                        "unexpected IPv6 HOST or simulator source",
+                    )
+            correlate_counters(measurements, trials, delta)
             later = self.host_resources(nodes)
         elapsed = monotonic() - started
+        require(
+            all(
+                later[node]["quota"] == before_data["quota"]
+                and later[node]["period"] == before_data["period"]
+                and later[node]["usage_usec"] >= before_data["usage_usec"]
+                and later[node]["throttled_usec"] >= before_data["throttled_usec"]
+                and later[node]["memory_limit"] == before_data["memory_limit"]
+                and later[node]["memory_events"] >= before_data["memory_events"]
+                for node, before_data in resources.items()
+            ),
+            "CPU quota changed or resource counters reset",
+        )
         for row, trial in zip(measurements, trials, strict=True):
             row.update(
                 {
@@ -461,6 +729,12 @@ class Bench:
                             - value["throttled_usec"],
                             "quota": value["quota"],
                             "period": value["period"],
+                            "memory_peak_observed": max(
+                                value["memory_current"], later[node]["memory_current"]
+                            ),
+                            "memory_limit": value["memory_limit"],
+                            "memory_pressure_events": later[node]["memory_events"]
+                            - value["memory_events"],
                         }
                         for node, value in resources.items()
                     },
@@ -476,6 +750,12 @@ class Bench:
         local = next(peer.local for peer in upstream.peers if peer.family == family)
         with lab_lock(wait=8):
             self.verify()
+            before = self.host_resources(("edge-01", "upstream-01"))
+            listener = ("ss", f"-{family}", "-Hntl", "sport", "=", f":{CAPACITY_PORT}")
+            require(
+                not self.execute(self.rows["upstream-01"], *listener, timeout=3).stdout.strip(),
+                "owned capacity listener port is already in use",
+            )
             self.docker(
                 "exec",
                 "-d",
@@ -487,6 +767,7 @@ class Bench:
                 "iperf3",
                 "-s",
                 "-1",
+                "-J",
                 f"-{family}",
                 "-B",
                 local,
@@ -497,9 +778,13 @@ class Bench:
                 timeout=4,
             )
             poll(
-                lambda: ":55201"
+                lambda: (
+                    f"[{local}]:{CAPACITY_PORT}" if family == 6 else f"{local}:{CAPACITY_PORT}"
+                )
                 in self.execute(
-                    self.rows["upstream-01"], "ss", f"-{family}", "-Hntl", timeout=3
+                    self.rows["upstream-01"],
+                    *listener,
+                    timeout=3,
                 ).stdout,
                 "isolated capacity listener",
                 6,
@@ -508,15 +793,20 @@ class Bench:
         result = self.run_raw("edge-01", local, CAPACITY_PORT, trial)
         with lab_lock(wait=8):
             self.verify()
+            after = self.host_resources(("edge-01", "upstream-01"))
         return {
             **result,
             "trial": asdict(trial),
             "instance": self.info["instance"],
-            "method": "unshaped owned EDGE–UPSTREAM transit",
+            "method": "diagnostic unshaped owned EDGE–UPSTREAM transit",
+            "scope": "transit",
+            "resources_before": before,
+            "resources_after": after,
+            "generation": self.bgp.state()["identity"],
         }
 
 
-def change_plan(profile, subscriber, plan):
+def change_plan(profile, subscriber, plan, *, operation=None, restoring=False):
     import sys
 
     from automation.stage02 import ROOT
@@ -529,10 +819,9 @@ def change_plan(profile, subscriber, plan):
             "--profile",
             profile,
             "--apply",
-            "plan",
+            ("benchmark-restore" if restoring else "benchmark-apply") if operation else "plan",
             subscriber,
-            "--plan",
-            plan,
+            *(("--operation", operation) if operation else ("--plan", plan)),
         ],
         cwd=ROOT,
         capture_output=True,
@@ -544,26 +833,73 @@ def change_plan(profile, subscriber, plan):
     return json.loads(result.stdout)
 
 
+def policy_revision(db, subscriber):
+    from automation.subscriber_manager.database import copy_parameters
+
+    statement = copy_parameters("subject", "username text", [[subscriber]])
+    return json.loads(
+        db.psql(statement + "SELECT benchmark_policy(username) FROM subject;", "isp_provision")
+    )
+
+
+def recover_plan(bench):
+    record = plan_record(bench.path)
+    require(record["state"] == "pending", "no pending benchmark restoration")
+    require(
+        record["instance"] == bench.info["instance"],
+        "benchmark belongs to another deployment instance",
+    )
+    subscriber = record["subscriber"]
+    result = change_plan(
+        bench.profile, subscriber, record["original"], operation=record["operation"], restoring=True
+    )
+    bench.restore_plan(subscriber, record["original"])
+    require(
+        policy_revision(bench.aaa.db, subscriber) == result["sql"],
+        "subscriber policy changed during restoration verification",
+    )
+    atomic_json(
+        bench.path / "stage08-plan.json", {**record, "state": "complete", "recovery": result}
+    )
+    return result
+
+
 @contextmanager
-def temporary_plan(bench, subscriber, plan, *, restore=None):
-    old = bench.aaa.db.subscriber(subscriber)["profile"]
+def temporary_plan(bench, subscriber, plan):
+    current = policy_revision(bench.aaa.db, subscriber)
+    old = current["profile"]
     if old == plan:
         yield {"sql": "unchanged"}
         return
+    marker = bench.path / "stage08-plan.json"
+    if marker.exists():
+        require(
+            plan_record(bench.path)["state"] == "complete", "benchmark plan recovery is pending"
+        )
+    operation = str(uuid4())
+    atomic_json(
+        marker,
+        {
+            "instance": bench.info["instance"],
+            "generation": bench.bgp.state()["identity"],
+            "benchmark_run": bench.output.name,
+            "subscriber": subscriber,
+            "original": old,
+            "temporary": plan,
+            "revision": current["revision"],
+            "operation": operation,
+            "state": "pending",
+            "recovery": "required",
+        },
+    )
     applied = None
     try:
-        applied = change_plan(bench.profile, subscriber, plan)
+        applied = change_plan(bench.profile, subscriber, plan, operation=operation)
         yield applied
     finally:
-        restoration = change_plan(bench.profile, subscriber, old)
+        restoration = recover_plan(bench)
         if applied is not None:
             applied["restoration"] = restoration
-        if restore is not None:
-            restore(subscriber, old)
-        require(
-            bench.aaa.db.subscriber(subscriber)["profile"] == old,
-            "subscriber plan restoration could not be verified",
-        )
 
 
 def owned_bench(profile, output):
@@ -586,9 +922,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", choices=("smoke", "full"), required=True)
     parser.add_argument("--apply", action="store_true", required=True)
-    parser.add_argument("--subscriber", required=True)
+    parser.add_argument("--subscriber")
+    parser.add_argument("--recover-plan", action="store_true")
     parser.add_argument("--capacity", action="store_true")
     args = parser.parse_args()
+    if args.recover_plan == bool(args.subscriber) or args.recover_plan and args.capacity:
+        parser.error("select a subscriber benchmark or --recover-plan")
     require_root("Stage 08 throughput")
     docker_endpoint()
     output = ROOT / "generated" / "throughput" / args.profile / uuid4().hex
@@ -596,7 +935,10 @@ def main():
     with ExitStack() as stack:
         with lab_lock(wait=8):
             bench = owned_bench(args.profile, output)
-            stack.enter_context(reserve(bench.path))
+            stack.enter_context(reserve(bench.path, recovery=args.recover_plan))
+        if args.recover_plan:
+            print(json.dumps(recover_plan(bench)))
+            return 0
         reports = []
         for family in (4, 6):
             for direction in ("upload", "download"):

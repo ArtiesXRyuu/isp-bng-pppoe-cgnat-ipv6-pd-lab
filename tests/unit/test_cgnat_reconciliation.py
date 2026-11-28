@@ -342,3 +342,28 @@ def test_family_cycles_use_bounded_lock_contention(family, monkeypatch, capsys):
     cgnat_reconcile.cycle(None, "instance", family)
     assert waits == [2]
     assert f"{family} reconciliation deferred" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("family", ["cgnat", "ipv6", "bgp"])
+def test_three_timer_contention_blocks_mutation(monkeypatch, capsys, family):
+    from automation import lifecycle
+    from automation.cgnat_reconcile import cycle
+
+    def busy(wait):
+        assert wait == 2
+        raise LabError("lock held by another timer") from BlockingIOError()
+
+    monkeypatch.setattr(lifecycle, "lab_lock", busy)
+    cycle(None, "synthetic-instance", family)
+    assert f"{family} reconciliation deferred" in capsys.readouterr().err
+
+
+def test_command_budget_refuses_to_dispatch_expired_pass(monkeypatch):
+    import subprocess
+
+    from automation import runtime
+
+    ticks = iter((0.0, 19.1))
+    monkeypatch.setattr(runtime, "monotonic", lambda: next(ticks))
+    with runtime.execution_budget(19), pytest.raises(subprocess.TimeoutExpired):
+        runtime.run("must-not-launch")

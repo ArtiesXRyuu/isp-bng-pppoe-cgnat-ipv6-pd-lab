@@ -2,7 +2,6 @@
 
 import os
 import re
-import select
 import socket
 import subprocess
 from pathlib import Path
@@ -12,7 +11,7 @@ import pytest
 
 from automation.ipam.validate import load_inventory
 from automation.render_bgp import plan, render_router
-from automation.throughput import Trial, iperf_arguments, parse_measurement
+from automation.throughput import Trial, iperf_arguments, timed_measurement
 
 REFERENCE = os.getenv("ISP_STAGE08_REFERENCE")
 pytestmark = pytest.mark.skipif(
@@ -66,23 +65,31 @@ def test_iperf_reference_loopback(binaries, version, address, transport, directi
         port = sock.getsockname()[1]
     trial = Trial(version, direction, 1, transport, 2_000_000)
     with subprocess.Popen(
-        [iperf, "-s", "-1", f"-{version}", "-B", address, "-p", str(port), "--forceflush"],
+        [iperf, "-s", "-1", "-J", f"-{version}", "-B", address, "-p", str(port)],
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
     ) as server:
         try:
+            from time import sleep
+
             deadline = monotonic() + 4
-            startup = bytearray()
-            while b"Server listening" not in startup:
-                timeout = deadline - monotonic()
-                assert timeout > 0 and select.select([server.stdout], [], [], timeout)[0]
-                chunk = os.read(server.stdout.fileno(), 4096)
-                assert chunk and len(startup) < 8192, (
-                    "reference listener failed to announce readiness"
+            while monotonic() < deadline:
+                listening = subprocess.run(
+                    ["ss", f"-{version}", "-Hntl", "sport", "=", f":{port}"],
+                    text=True,
+                    capture_output=True,
+                    timeout=1,
+                    check=True,
                 )
-                startup.extend(chunk)
+                if listening.stdout.strip():
+                    break
+                assert server.poll() is None, "reference listener exited"
+                sleep(0.05)
+            else:
+                pytest.fail("reference listener failed to bind")
+            launched = monotonic()
             command = iperf_arguments(address, port, trial, duration=2, omit=1)
             client = subprocess.run(
                 [iperf, *command[1:]],
@@ -92,7 +99,9 @@ def test_iperf_reference_loopback(binaries, version, address, transport, directi
                 timeout=7,
                 check=True,
             )
-            parsed = parse_measurement(client.stdout, trial, duration=2, omit=1)
+            parsed = timed_measurement(
+                client.stdout, trial, launched, monotonic(), duration=2, omit=1
+            )
             assert parsed["port"] == port and parsed["target"] == address
             assert parsed["receiver_bps"] > 0 and parsed["iperf_version"].startswith("iperf ")
             assert server.wait(timeout=3) == 0

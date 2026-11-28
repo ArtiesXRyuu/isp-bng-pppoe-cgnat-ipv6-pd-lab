@@ -140,6 +140,67 @@ def test_r02_actual_origin_and_rejection(lab):
                 start(PROFILE, lab.info["instance"], "bgp")
 
 
+@pytest.mark.parametrize(
+    "override",
+    ["set as-path prepend 65002 65002", "set ip next-hop 10.254.0.21"],
+)
+def test_r02_wrong_peer_attributes_cannot_open_transit(lab, override):
+    from automation.cgnat_reconcile import start, stop
+    from automation.runtime import LabError
+
+    receiver, sender = "edge-01", "upstream-01"
+    peer = "10.254.0.21"
+    peer_stat = "show bgp ipv4 unicast neighbors 10.254.0.22"
+    advertisement = f"show bgp ipv4 unicast neighbors {peer} advertised-routes"
+    prefix = "203.0.113.0/24"
+    mode = ("configure terminal", "router bgp 65002", "address-family ipv4 unicast")
+
+    def command(*lines):
+        lab.bgp.exec(
+            sender,
+            "/usr/bin/vtysh",
+            "-d",
+            "bgpd",
+            *(arg for line in lines for arg in ("-c", line)),
+            timeout=5,
+        )
+
+    def updates():
+        return lab.bgp.vty(receiver, peer_stat)["10.254.0.22"]["messageStats"]["updatesRecv"]
+
+    with reserve(lab.path):
+        with lab_lock(wait=8):
+            stop(lab.info["instance"], "bgp")
+        try:
+            lab.bgp.fence()
+            initial_route = lab.bgp.vty(sender, advertisement)["advertisedRoutes"][prefix]
+            initial = updates()
+            command(
+                "configure terminal",
+                "route-map stage08-attribute permit 10",
+                "match ip address prefix-list lab-ipv4-out",
+                override,
+            )
+            command(*mode, f"neighbor {peer} route-map stage08-attribute out")
+            command(f"clear bgp {peer} soft out")
+            poll(lambda: updates() > initial, "owned peer processed changed attributes", 12)
+            observed = lab.bgp.vty(sender, advertisement)["advertisedRoutes"][prefix]
+            if override.startswith("set as-path"):
+                assert observed["path"] != initial_route["path"]
+            else:
+                assert observed["nextHop"] == "10.254.0.21"
+            with pytest.raises(LabError):
+                lab.bgp.reconcile()
+            assert not service(lab, 4)
+        finally:
+            command(*mode, f"neighbor {peer} route-map lab-ipv4-out out")
+            command("configure terminal", "no route-map stage08-attribute")
+            command(f"clear bgp {peer} soft out")
+            with lab_lock(wait=8):
+                start(PROFILE, lab.info["instance"], "bgp")
+        poll(lambda: lab.bgp.status()["ready"] and reachability(lab), "restored owned path", 30)
+
+
 def test_r03_link_withdrawal_and_actual_recovery(lab):
     from automation.cgnat_reconcile import start, stop
     from automation.ipam.validate import load_inventory
@@ -197,3 +258,154 @@ def test_r03_link_withdrawal_and_actual_recovery(lab):
     assert 0 < times["withdrawal_seconds"] < 30
     assert 0 < times["recovery_seconds"] < 45
     print(json.dumps(times))
+
+
+def test_r02_shadowing_and_policy_rules_close_effective_path(lab):
+    from automation.cgnat_reconcile import start, stop
+    from automation.runtime import LabError
+
+    node, prefix = "edge-01", "203.0.113.10/32"
+    with reserve(lab.path):
+        with lab_lock(wait=8):
+            stop(lab.info["instance"], "bgp")
+        try:
+            # Preserve the learned /24 while an unauthorized /32 shadows it.
+            for extra in ((), ("table", "203")):
+                lab.bgp.exec(
+                    node,
+                    "ip",
+                    "-4",
+                    "route",
+                    "add",
+                    "blackhole",
+                    prefix,
+                    "proto",
+                    "198",
+                    *extra,
+                    timeout=3,
+                )
+                rule = bool(extra)
+                try:
+                    if rule:
+                        lab.bgp.exec(
+                            node,
+                            "ip",
+                            "-4",
+                            "rule",
+                            "add",
+                            "pref",
+                            "123",
+                            "from",
+                            "198.51.100.10/32",
+                            "table",
+                            "203",
+                            timeout=3,
+                        )
+                    with pytest.raises(LabError):
+                        lab.bgp.reconcile()
+                    assert not service(lab, 4)
+                finally:
+                    if rule:
+                        lab.bgp.exec(node, "ip", "-4", "rule", "del", "pref", "123", timeout=3)
+                    lab.bgp.exec(
+                        node,
+                        "ip",
+                        "-4",
+                        "route",
+                        "del",
+                        "blackhole",
+                        prefix,
+                        "proto",
+                        "198",
+                        *extra,
+                        timeout=3,
+                    )
+                lab.bgp.reconcile()
+                assert reachability(lab)
+        finally:
+            with lab_lock(wait=8):
+                start(PROFILE, lab.info["instance"], "bgp")
+
+
+def test_r03_partial_transit_update_rolls_back_actual_sets(lab, monkeypatch):
+    from automation.cgnat_reconcile import start, stop
+    from automation.runtime import LabError
+
+    original = lab.bgp.nft
+
+    def nft(node, script, **options):
+        if node == "upstream-01" and "add element" in script:
+            raise LabError("controlled second-node write failure")
+        return original(node, script, **options)
+
+    with reserve(lab.path):
+        with lab_lock(wait=8):
+            stop(lab.info["instance"], "bgp")
+        try:
+            with monkeypatch.context() as patch:
+                patch.setattr(lab.bgp, "nft", nft)
+                with pytest.raises(LabError, match="second-node"):
+                    lab.bgp.fence(renew=True)
+                for node in lab.bgp.routers:
+                    sets = [
+                        item["set"]
+                        for item in lab.bgp.guard_state(node)["nftables"]
+                        if "set" in item
+                    ]
+                    assert len(sets) == 1 and not sets[0].get("elem")
+                assert not service(lab, 4) and not service(lab, 6)
+            lab.bgp.reconcile()
+            assert reachability(lab)
+        finally:
+            with lab_lock(wait=8):
+                start(PROFILE, lab.info["instance"], "bgp")
+
+
+def test_r03_verified_daemon_failure_leaves_owned_stale_fib_fenced(lab):
+    from automation.cgnat_reconcile import stop
+    from automation.runtime import LabError
+
+    # Run last. The module fixture destroys and releases its own topology.
+    bgp, node = lab.bgp, "edge-01"
+    with reserve(lab.path):
+        with lab_lock(wait=8):
+            stop(lab.info["instance"], "bgp")
+            pid, start_time = bgp.daemon_identity(node, "bgpd")
+            assert [pid, start_time] == bgp.state()["daemons"][node]["bgpd"]
+            bgp.exec(node, "kill", "-TERM", str(pid), timeout=3)
+        # A stale alternate route is insufficient to open the provider fence.
+        bgp.exec(
+            node,
+            "ip",
+            "-4",
+            "route",
+            "add",
+            "203.0.113.10/32",
+            "via",
+            "10.254.0.22",
+            "dev",
+            "up0",
+            "proto",
+            "198",
+            timeout=3,
+        )
+        try:
+            with pytest.raises(LabError):
+                bgp.reconcile()
+            assert not service(lab, 4) and not service(lab, 6)
+        finally:
+            bgp.exec(
+                node,
+                "ip",
+                "-4",
+                "route",
+                "del",
+                "203.0.113.10/32",
+                "via",
+                "10.254.0.22",
+                "dev",
+                "up0",
+                "proto",
+                "198",
+                timeout=3,
+            )

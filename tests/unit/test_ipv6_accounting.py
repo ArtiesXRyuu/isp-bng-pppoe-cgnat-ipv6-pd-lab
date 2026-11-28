@@ -6,7 +6,7 @@ from automation.subscriber_manager.database import migrations
 
 
 def test_forward_migration_keeps_ipv4_lookup_and_enforces_scope():
-    records = migrations()
+    records = [row for row in migrations() if row[0] <= "005_pd_coverage"]
     assert records[-2][0] == "004_pd_evidence"
     original = records[-2][2]
     assert "at_time >= p.activated_at AND at_time < p.confirmed_until" in original

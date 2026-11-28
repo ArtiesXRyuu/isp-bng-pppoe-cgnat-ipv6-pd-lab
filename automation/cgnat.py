@@ -741,6 +741,10 @@ class CGNAT:
             if self.aaa.db.subscriber_state(username) == "active":
                 row = open_grant(fixture, username, self.aaa, self.mapping)
                 if row:
+                    from automation.qos import admits
+
+                    if not admits(fixture, self.instance, row):
+                        continue
                     require(row["inside"] not in wanted, "duplicate active CGN allocation")
                     wanted[row["inside"]] = row
         return wanted

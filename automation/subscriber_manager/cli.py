@@ -6,6 +6,7 @@ import os
 import pwd
 import re
 import subprocess
+from uuid import UUID
 
 from automation.aaa import AAA
 from automation.lifecycle import (
@@ -23,7 +24,17 @@ from automation.subscriber_manager.database import copy_parameters, private_key
 from automation.topology import PROFILES
 
 PROFILES_SQL = ("basic", "standard", "premium")
-MUTATIONS = ("add", "activate", "suspend", "plan", "reset-password", "disconnect", "reconcile")
+BENCHMARK_ACTIONS = ("benchmark-apply", "benchmark-restore")
+MUTATIONS = (
+    "add",
+    "activate",
+    "suspend",
+    "plan",
+    "reset-password",
+    "disconnect",
+    "reconcile",
+    *BENCHMARK_ACTIONS,
+)
 
 
 def account_id(value):
@@ -160,6 +171,82 @@ def apply_runtime(aaa, fixture, args, actor, old):
     return result
 
 
+def fence_qos_change(path, plan, info, rows, aaa, username):
+    if not (path / "bgp.json").is_file():
+        return
+    from automation.lifecycle import cgnat_context, ipv6_context
+
+    failures = []
+    for close in (
+        lambda: cgnat_context(path, plan, info, rows, aaa).revoke_subscriber(username),
+        lambda: ipv6_context(path, plan, info, rows, aaa).gate({"subscriber": username}),
+    ):
+        try:
+            close()
+        except (LabError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            failures.append(exc)
+    if failures:
+        raise LabError("subscriber gates could not be closed before changing QoS") from failures[0]
+
+
+def benchmark_operation(aaa, fixture, path, instance, args, actor):
+    from automation.throughput import plan_record
+
+    record = plan_record(path)
+    if (
+        record["state"] != "pending"
+        or record["instance"] != instance
+        or record["operation"] != str(UUID(args.operation))
+        or record["subscriber"] != args.username
+    ):
+        raise LabError("benchmark operation does not match the owned recovery record")
+    from automation.bgp import BGP
+
+    apply = args.action == "benchmark-apply"
+    bgp = BGP(path, args.profile, instance, fixture.rows, fixture.execute, fixture.docker)
+    try:
+        active_generation = bgp.state()["identity"] == record["generation"]
+    except (LabError, OSError, ValueError, KeyError):
+        active_generation = False
+    if apply and not active_generation:
+        raise LabError("benchmark cannot start in a changed deployment generation")
+    expected = record["temporary" if apply else "original"]
+    parameters = copy_parameters(
+        "benchmark",
+        "operation uuid, account text, original text, temporary text, "
+        "revision uuid, actor text, restore boolean",
+        [
+            (
+                record["operation"],
+                args.username,
+                record["original"],
+                record["temporary"],
+                record["revision"],
+                actor,
+                "false" if apply else "true",
+            )
+        ],
+    )
+    policy = json.loads(
+        aaa.db.psql(
+            parameters + "SELECT benchmark_transition(operation, account, original, temporary, "
+            "revision, actor, restore) FROM benchmark;",
+            "isp_provision",
+        )
+    )
+    if policy["profile"] != expected:
+        raise LabError("benchmark SQL profile differs after mutation")
+    from automation.subscriber_manager.dynamic import manage_live_session
+
+    if not active_generation:
+        return {"sql": policy, "runtime": "PENDING: the restored SQL needs live verification"}
+    try:
+        result = manage_live_session(aaa, fixture, args.username, "plan", actor, expected)
+    except (LabError, OSError, ValueError, subprocess.SubprocessError):
+        result = "UNVERIFIED: check owned runtime or reconnect"
+    return {"sql": policy, "runtime": result}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, prog="subscriberctl")
     parser.add_argument("--profile", choices=PROFILES, default="smoke")
@@ -167,7 +254,10 @@ def main():
     parser.add_argument("action", choices=(*MUTATIONS, "list", "status", "sessions"))
     parser.add_argument("username", nargs="?", type=account_id)
     parser.add_argument("--plan", choices=PROFILES_SQL)
+    parser.add_argument("--operation", help="owned benchmark recovery operation UUID")
     args = parser.parse_args()
+    if (args.action in BENCHMARK_ACTIONS) != (args.operation is not None):
+        parser.error("--operation is required only for benchmark recovery actions")
     if args.action in (*MUTATIONS, "status") and not args.username:
         parser.error("a subscriber username is required")
     if (args.action in {"add", "plan"}) != (args.plan is not None):
@@ -191,6 +281,17 @@ def main():
                 print(json.dumps(listing(aaa.db, args.action, args.username), indent=2))
                 return 0
             actor = actor_name()
+            if args.action in BENCHMARK_ACTIONS:
+                fence_qos_change(path, plan, info, rows, aaa, args.username)
+                fixture = Fixture(path, args.profile, rows, execute, docker, aaa=aaa)
+                print(
+                    json.dumps(
+                        benchmark_operation(aaa, fixture, path, info["instance"], args, actor)
+                    )
+                )
+                return 0
+            if args.action == "plan":
+                fence_qos_change(path, plan, info, rows, aaa, args.username)
             old = None
             if args.action == "reset-password":
                 old = aaa.db.credential(args.username)

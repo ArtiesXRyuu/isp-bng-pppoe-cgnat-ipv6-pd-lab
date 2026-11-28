@@ -46,3 +46,30 @@ withdrawal and recovered reachability are separate observations.
 Debian FRR 10.3 was used only for parser reference and JSON source
 inspection. The signed target Ubuntu package and actual kernel behavior
 remain gated.
+
+## Hardening and recovery
+
+Each pass verifies the default local/main policy rules, exact routes from
+the provider inventory, permitted connected/local address ownership, and
+forwarded lookups with the source and ingress interface for each authorized
+return path. Alternate tables, source-specific or multipath forwarding,
+and unexpected static routes invalidate the verdict. An installed BGP
+prefix alone cannot enable a transit grant.
+
+The verifier compares bgpd's running route policy and checks daemon PID,
+start time, foreground command and VTY socket inside the original
+namespace. A partial renewal closes both sets. An unknown guard or damaged
+journal triggers a separate scoped emergency fence. A daemon restart parks
+the original deployment behind the fence. Recovery uses the existing
+owned destroy and deployment commands, then fresh BGP configuration and
+readiness checks. The system does not signal stale PID files or restore
+static transit paths. An uncatchable interruption can still leave a
+partial timed grant until the 25-second transit expiration.
+
+The BGP verification budget is 14 seconds. Stage 08 IPv4 and IPv6 passes
+use a 19-second command budget. All three retain the two-second lock wait,
+five-second interval, and 25-second systemd bound. In-lock verification
+keeps ownership and state checks consistent. IPv4 and IPv6 leases retain
+their 30-second cap. SQL, Docker and CPU delays can still starve a family,
+especially in the full profile. Failed checks leave that family's grants
+closed or expiring, and shared dependency failures can affect all three.

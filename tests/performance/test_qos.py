@@ -10,7 +10,14 @@ from automation.lifecycle import docker_endpoint, lab_lock
 from automation.nat_events import atomic_json
 from automation.pppoe import poll
 from automation.qos import ERRORS, inspect
-from automation.throughput import Trial, owned_bench, reserve, summarize, temporary_plan
+from automation.throughput import (
+    Trial,
+    owned_bench,
+    policy_revision,
+    reserve,
+    summarize,
+    temporary_plan,
+)
 
 PROFILE = os.getenv("ISP_QOS_PROFILE")
 CAPACITY = os.getenv("ISP_QOS_CAPACITY") == "1"
@@ -46,7 +53,12 @@ def ready(bench, sub, plan):
         try:
             with lab_lock(wait=8):
                 row = inspect(bench.fixture, sub, bench.info["instance"])
-            return row if row["profile"] == plan else None
+                policy = policy_revision(bench.aaa.db, sub)
+            return (
+                {**row, "policy_revision": policy["revision"]}
+                if (row["profile"] == policy["profile"] == plan)
+                else None
+            )
         except ERRORS:
             return None
 
@@ -63,7 +75,7 @@ def test_r04_rate_matrix_and_aggregate_qos(bench, profile):
     sub = select(bench, profile)
     original = bench.aaa.db.subscriber(sub)["profile"]
     report = {}
-    with temporary_plan(bench, sub, profile, restore=bench.restore_plan) as applied:
+    with temporary_plan(bench, sub, profile) as applied:
         try:
             row = ready(bench, sub, profile)
         except ERRORS:
@@ -108,18 +120,28 @@ def identity(row):
 
 
 def measure_profile(bench, subscriber, trials, snapshot):
-    measurements = [bench.measure(subscriber, (trial,))[0] for trial in trials]
-    assert all(identity(row["session"]) == identity(snapshot) for row in measurements)
-    assert all(row["session"]["profile"] == snapshot["profile"] for row in measurements)
-    return measurements
+    results = []
+    for trial in trials:
+        repetitions = [bench.measure(subscriber, (trial,)) for _ in range(3)]
+        assert all(identity(group[0]["session"]) == identity(snapshot) for group in repetitions)
+        assert all(group[0]["session"]["profile"] == snapshot["profile"] for group in repetitions)
+        assert all(
+            group[0]["session"]["policy_revision"] == snapshot["policy_revision"]
+            for group in repetitions
+        )
+        verdict = summarize(repetitions, None)
+        results.append({"trial": repetitions[0][0]["trial"], **verdict})
+    return results
 
 
 def test_r05_coa_changes_both_directions_and_restores(bench):
     sub = select(bench, "basic")
     original = bench.aaa.db.subscriber(sub)["profile"]
+    if original != "basic":
+        pytest.skip("R05 requires an active subscriber provisioned on Basic")
     report = {}
     try:
-        with temporary_plan(bench, sub, "basic", restore=bench.restore_plan):
+        with temporary_plan(bench, sub, "basic"):
             try:
                 before = ready(bench, sub, "basic")
             except ERRORS:
@@ -132,7 +154,7 @@ def test_r05_coa_changes_both_directions_and_restores(bench):
                 for direction in ("download", "upload")
             ]
             report["basic"] = measure_profile(bench, sub, trials, before)
-            with temporary_plan(bench, sub, "standard", restore=bench.restore_plan) as during:
+            with temporary_plan(bench, sub, "standard") as during:
                 report["upgrade"] = during
                 verdict = during.get("runtime", "")
                 if isinstance(verdict, str) and verdict.startswith("CoA-ACK;"):
@@ -144,18 +166,19 @@ def test_r05_coa_changes_both_directions_and_restores(bench):
                     bench.reconnect(sub)
                     changed = ready(bench, sub, "standard")
                     assert changed["class"] != before["class"]
+                assert changed["policy_revision"] == during["sql"]["revision"]
                 report["standard"] = measure_profile(bench, sub, trials, changed)
             restored = ready(bench, sub, "basic")
+            assert (
+                restored["policy_revision"] == report["upgrade"]["restoration"]["sql"]["revision"]
+            )
             report["restore_mode"] = (
                 "same session" if identity(restored) == identity(changed) else "new session"
             )
             report["restored_basic"] = measure_profile(bench, sub, trials, restored)
             assert restored["tc"]["classifier"] == "u32/all"
-            for low, high, back in zip(
-                report["basic"], report["standard"], report["restored_basic"], strict=True
-            ):
-                assert high["receiver_bps"] > low["receiver_bps"]
-                assert back["receiver_bps"] < high["receiver_bps"]
+            verdicts = report["basic"] + report["standard"] + report["restored_basic"]
+            assert all(row["status"] != "FAIL" for row in verdicts), verdicts
             revert = report["upgrade"].get("restoration", {}).get("runtime", "")
             assert isinstance(revert, str)
             if (

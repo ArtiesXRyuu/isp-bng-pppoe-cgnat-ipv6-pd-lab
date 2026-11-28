@@ -104,6 +104,7 @@ def serve_iperf(address, port, stop, performance=False):
         "iperf3",
         "-s",
         "-1",
+        "-J",
         "-6" if ":" in address else "-4",
         "-B",
         address,

@@ -426,3 +426,42 @@ def test_prefix_evidence_is_distinct_from_accounting_start(sql):
     assert not observe(db, scope, deployment, row, {**timing, "confirmed": start + 27})
     assert result(11)["result"] == "unique-verified-match"
     assert result(12)["result"] == "no-match"
+
+
+def test_benchmark_intent_survives_process_loss_and_respects_concurrent_policy(sql):
+    import json
+    from uuid import uuid4
+
+    sql(migration_sql(migrations()), role="isp_owner")
+    sql(seed_sql(aaa_plan("smoke", load_inventory())), role="isp_owner")
+
+    def policy():
+        return json.loads(sql("SELECT benchmark_policy('SUB-001');", role="isp_provision"))
+
+    def switch(operation, revision, restore, **options):
+        return sql(
+            f"SELECT benchmark_transition('{operation}','SUB-001','basic','standard',"
+            f"'{revision}','userspace-test',{str(restore).lower()});",
+            role="isp_provision",
+            **options,
+        )
+
+    initial = policy()
+    operation = uuid4()
+    applied = json.loads(switch(operation, initial["revision"], False))
+    assert applied["profile"] == "standard" and applied["revision"] != initial["revision"]
+    assert applied == json.loads(switch(operation, initial["revision"], False))
+    # Separate psql calls resolve the committed temporary change even if the client was killed.
+    restored = json.loads(switch(operation, initial["revision"], True))
+    assert restored["profile"] == "basic" and restored["revision"] != applied["revision"]
+    assert restored == json.loads(switch(operation, initial["revision"], True))
+    assert sql("SELECT count(*) FROM provisioning_events;", role="isp_owner") == "2"
+    assert json.loads(switch(uuid4(), restored["revision"], True)) == restored
+    another = uuid4()
+    switch(another, restored["revision"], False)
+    sql(provision_sql("plan", "SUB-001", "other-provisioner", "premium"), role="isp_provision")
+    assert switch(another, restored["revision"], True, allow_failed=True) != 0
+    assert policy()["profile"] == "premium"
+    assert (
+        sql("SELECT * FROM benchmark_plan_operations;", role="isp_report", allow_failed=True) != 0
+    )

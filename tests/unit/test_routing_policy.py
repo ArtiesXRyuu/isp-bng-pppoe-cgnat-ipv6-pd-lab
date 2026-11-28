@@ -101,3 +101,67 @@ def test_stage08_capabilities_and_topology_are_scoped(inventory):
             assert node == {**before, "cap-add": ["NET_ADMIN", "SYS_ADMIN"]}
         else:
             assert node == before
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"dst": "203.0.113.10", "dev": "cgn0", "gateway": "10.254.0.17", "protocol": "196"},
+        {"dst": "203.0.113.10", "type": "blackhole", "protocol": "198"},
+        {"dst": "203.0.113.0/24", "table": 123, "type": "unreachable", "protocol": "198"},
+        {"dst": "203.0.113.0/24", "protocol": "bgp", "nexthops": []},
+        {"dst": "10.10.0.0/24", "dev": "bng1", "protocol": "static"},
+        {"dst": "default", "dev": "eth0", "protocol": "static"},
+        {"dst": "203.0.113.0/24", "dev": "up0", "protocol": "bgp", "from": "100.64.0.0/10"},
+    ],
+)
+def test_kernel_route_allowlist_does_not_let_shadows_hide_bgp(bad):
+    from ipaddress import ip_interface
+
+    from automation.bgp_fib import verify_routes
+    from automation.runtime import LabError
+
+    expected = {
+        ("203.0.113.0/24", "main", "unicast", "up0", "10.254.0.22", "bgp"),
+        ("198.51.100.10/32", "main", "unicast", "cgn0", "10.254.0.17", "196"),
+    }
+    allowed = [
+        {"dst": "203.0.113.0/24", "dev": "up0", "gateway": "10.254.0.22", "protocol": "bgp"},
+        {"dst": "198.51.100.10", "dev": "cgn0", "gateway": "10.254.0.17", "protocol": "196"},
+        {"dst": "10.254.0.16/30", "dev": "cgn0", "protocol": "kernel", "prefsrc": "10.254.0.18"},
+        {
+            "dst": "10.254.0.18",
+            "dev": "cgn0",
+            "protocol": "kernel",
+            "table": "local",
+            "type": "local",
+        },
+    ]
+    addresses = {"cgn0": [(ip_interface("10.254.0.18/30"), "10.254.0.19")]}
+    verify_routes(allowed, expected, addresses, 4, {})
+    with pytest.raises(LabError):
+        verify_routes(allowed + [bad], expected, addresses, 4, {})
+
+
+def test_forwarded_lookup_and_policy_rules_reject_other_table_and_next_hop():
+    from automation.bgp_fib import verify_lookup, verify_rules
+    from automation.runtime import LabError
+
+    rules = [
+        {"priority": 0, "src": "all", "table": "local"},
+        {"priority": 32766, "src": "all", "table": "main"},
+    ]
+    verify_rules(rules, 6)
+    with pytest.raises(LabError):
+        verify_rules(rules + [{"priority": 100, "src": "2001:db8:1000::/48", "table": 123}], 6)
+    row = {
+        "dst": "2001:db8:dead:1::10",
+        "from": "2001:db8:1000::1",
+        "iif": "bng1",
+        "dev": "up0",
+        "gateway": "2001:db8:ffff:3::2",
+    }
+    args = (row["from"], row["dst"], row["iif"], row["gateway"], row["dev"])
+    verify_lookup([row], *args)
+    with pytest.raises(LabError):
+        verify_lookup([{**row, "gateway": "2001:db8:ffff:1::1"}], *args)

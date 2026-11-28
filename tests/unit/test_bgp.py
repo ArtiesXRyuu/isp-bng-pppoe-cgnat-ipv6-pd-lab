@@ -94,7 +94,7 @@ def test_reconciliation_fences_any_invalid_evidence():
     calls = []
     service.state = lambda: {"phase": "configured"}
     service.status = lambda: {"control_plane_ready": False}
-    service.fence = lambda *, renew=False: calls.append(renew)
+    service.fence = lambda *, renew=False, uncertain=(): calls.append(renew)
     with pytest.raises(LabError, match="verification failed"):
         service.reconcile()
     assert calls == [False]
@@ -109,3 +109,52 @@ def test_link_failure_restores_the_owned_transit():
     with pytest.raises(LabError, match="isolation"):
         service.flap(lambda: False, lambda: False)
     assert calls == ["fence", False, True]
+
+
+@pytest.mark.parametrize("failed_node", ["edge-01", "upstream-01"])
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_partial_fence_rollback_flushes_both_nodes(edge, failed_node, interrupted):
+    from dataclasses import replace
+
+    service = BGP.__new__(BGP)
+    service.routers = {"edge-01": edge, "upstream-01": replace(edge, node="upstream-01")}
+    installed = set()
+    calls = []
+
+    def nft(node, command):
+        calls.append(node)
+        installed.discard(node)
+        if "add element" in command:
+            if node == failed_node:
+                raise KeyboardInterrupt() if interrupted else LabError("nft error")
+            installed.add(node)
+
+    service.nft = nft
+    with pytest.raises(KeyboardInterrupt if interrupted else LabError):
+        service.fence(renew=True)
+    assert not installed and calls[-2:] == list(service.routers)
+
+
+def test_stale_frr_pid_start_and_changed_runtime_policy(edge):
+    from automation.bgp import daemon_fingerprint, policy_config
+    from automation.render_bgp import render_router
+
+    args = [
+        "/usr/lib/frr/bgpd",
+        "-f",
+        "/run/frr/stage08-bgpd.conf",
+        "-i",
+        "/run/frr/stage08-bgpd.pid",
+        "-P",
+        "0",
+    ]
+    line = "121 (bgpd) S " + "0 " * 18 + "4956"
+    assert daemon_fingerprint(121, [line, *args], "bgpd") == [121, 4956]
+    assert daemon_fingerprint(121, [line.replace("4956", "9000"), *args], "bgpd") != [121, 4956]
+    with pytest.raises(LabError):
+        daemon_fingerprint(121, [line, *args[:-1], "2605"], "bgpd")
+    good = render_router(edge)
+    assert policy_config(good) != policy_config(
+        good.replace("maximum-prefix 1", "maximum-prefix 99")
+    )
+    assert policy_config(good) != policy_config(good.replace("match as-path", "! match as-path"))

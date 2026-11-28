@@ -331,3 +331,47 @@ FRR 10.3 dry-runs and eight iperf3 3.18 loopback combinations passed.
 Both Stage 08 preflights exited 2. The seven live acceptance cases
 were collected and skipped. The remaining work is target package
 resolution, image evidence, and isolated live R01–R05.
+
+## Stage 08 final hardening
+
+PR #10 originally pointed to `83ce611` on `feature/routing-qos`.
+The final pass adds inventory FIB allow-lists, policy-rule and effective
+forwarded lookups, FRR process and policy checks, paired transit closure,
+and bounded reconciliation. Stage 08 subscriber admission now verifies
+the shared tc policy before renewing either family.
+
+Performance evidence now keeps bounded receiver intervals, shared time,
+source and counter correlation, resource snapshots and private atomic
+evidence files. The direct capacity fixture is diagnostic. No reliable
+same-generation subscriber-path headroom has been established.
+Migration 006 adds audited CAS recovery of temporary benchmark plans
+without modifying migrations 001–005. R05 checks repeated results for
+both in-session changes and archives reconnect-fallback evidence
+separately.
+
+Final verification passed all 439 unit cases, including the previous 408
+and 31 new cases. Six PostgreSQL, four FreeRADIUS and one Accel-PPP
+userspace test passed. Debian FRR 10.3 accepted all four smoke and full
+router configurations, and iperf3 3.18 passed eight IPv4/IPv6 TCP/UDP
+loopback combinations. The inventory retains 24 nodes, 23 links, six
+subscriber circuits and the SUB-006 suspension. Both canonical IPv4
+mapping digests and migration 001–005 contents were preserved.
+
+The 12 opt-in cases were collected and skipped. Both direct preflights
+exited 1, and the nftables dry-run exited 1 because the kernel denied
+netlink. The Ubuntu Snapshot resolver exited 1 after HTTP 403 for all
+three signed suites. Image builds, Trivy and SBOM generation were not run.
+
+| Live acceptance | Status | Evidence still needed |
+| --- | --- | --- |
+| R01 Peer policy, effective FIB and packet paths | BLOCKED | Live IPv4 and IPv6 RIB, FIB and owned-HOST forwarding |
+| R02 Negative route origin, attributes and shadows | BLOCKED | Live policies, alternate routing and measured transit closure |
+| R03 Withdrawal and recovery | BLOCKED | Live timed grants, stale FIB, rollback and monotonic recovery |
+| R04 QoS and throughput | BLOCKED | Live `tc`, controlled subscriber-path capacity and correlated goodput |
+| R05 CoA and restoration | BLOCKED | Authenticated in-session changes, correlated throughput and verified restoration |
+
+Stage 09 requires verified Ubuntu pins, pinned image builds and release
+security evidence, an isolated rootful runtime with PPP, namespaces,
+netfilter, tc and systemd, and live R01–R05 acceptance. The current evidence
+does not establish full-profile timer performance or subscriber-path
+capacity. The MPLS ADR remains a future design.

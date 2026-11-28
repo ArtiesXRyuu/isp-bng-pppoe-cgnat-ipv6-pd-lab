@@ -33,3 +33,35 @@ authenticated CoA and the same generation, measures both rates and restores
 the original plan. If the kernel rate cannot be verified after restoring
 SQL, the fixture reconnects only the selected owned subscriber and verifies
 restoration with the new generation.
+
+## Shared time, capacity, and crash recovery
+
+The EDGE–UPSTREAM capacity run is a diagnostic of that direct path.
+It cannot qualify a subscriber-path verdict. At least 120% measured
+subscriber-path headroom would require matching protocol, direction,
+streams, deployment and session generation. No elevated-rate fixture is
+enabled. Until that evidence exists, qualifying-looking R04 and R05
+samples remain inconclusive. Proven upper-bound or shaping violations
+still fail.
+
+Each HOST client is wrapped with monotonic timestamps, and receive-side
+iperf3 interval bytes are retained separately from offered and sent bytes.
+Aggregate goodput uses the common time window with a minimum 80% overlap
+and bounded bin uncertainty. Rate checks require matching HOST/simulator
+source and port, stable Class and PD identity, and direction-specific tc
+counter evidence. Resource snapshots cover both endpoints, CPE, BNG, CGN,
+EDGE and UPSTREAM, including CPU quota/throttling and memory pressure.
+Raw and normalized files are atomically replaced with private permissions.
+
+A temporary SQL plan writes an owned recovery record before the audited
+subscriberctl operation. Migration 006 retains the result of each
+compare-and-set operation, so an interrupted client can recover even
+after the database transaction committed. An intervening policy revision
+blocks rollback and leaves the record pending. New benchmarks and destroy
+are fenced while a record is pending. Recovery is available in the owned
+lab through `scripts/measure-throughput.sh --profile smoke --apply --recover-plan`.
+Restoration stays pending until the actual SQL revision and the live
+NAS/tc state agree. An unverifiable or obsolete runtime generation
+cannot receive an automatic reconnect. R05 retains separate fallback
+evidence for a new Class and reserves seamless acceptance for two verified
+in-session CoA changes and measured target-rate evidence.

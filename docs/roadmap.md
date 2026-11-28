@@ -9,7 +9,7 @@
 | 05 | Integrate FreeRADIUS and PostgreSQL authentication, subscriber profiles, and accounting | NOT RUN |
 | 06 | Implement deterministic IPv4 CGNAT, port maps, and return routing | Code implemented. Live validation BLOCKED. |
 | 07 | Implement IPv6CP, DHCPv6-PD, routed delegations, and subscriber LAN advertisements | Implemented. Live validation BLOCKED. |
-| 08 | Routing, BGP, and QoS, including FRRouting eBGP and rate-policy verification | NOT RUN |
+| 08 | Routing, BGP, and QoS, including FRRouting eBGP and rate-policy verification | Code implemented. Live validation BLOCKED. |
 | 09 | Security and resilience, including policy enforcement and controlled recovery | NOT RUN |
 | 10 | Monitoring and logging, including metrics, dashboards, and protocol captures | NOT RUN |
 | 11 | Automated validation and CI/CD, including smoke, full, and opt-in scale scenarios | NOT RUN |

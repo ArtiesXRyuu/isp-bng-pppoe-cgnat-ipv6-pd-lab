@@ -579,6 +579,10 @@ class IPv6PD:
         target["group"] = device_group(self.instance, target)
         if any(link[1] not in (0, target["group"]) for link in (bng_link, cpe_link)):
             return None
+        from automation.qos import admits
+
+        if not admits(fixture, self.instance, target):
+            return None
         return target
 
     def installed(self, row, prefix):

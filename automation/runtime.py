@@ -8,8 +8,11 @@ import re
 import shutil
 import subprocess
 import sys
+from contextlib import contextmanager
+from contextvars import ContextVar
 from ipaddress import ip_network
 from pathlib import Path
+from time import monotonic
 
 from automation.stage02 import ROOT, load_lock
 
@@ -43,11 +46,34 @@ FEATURES = {
 }
 
 
+RECONCILE_DEADLINE = ContextVar("reconcile_deadline", default=None)
+
+
+@contextmanager
+def execution_budget(seconds):
+    previous = RECONCILE_DEADLINE.get()
+    deadline = monotonic() + seconds
+    marker = RECONCILE_DEADLINE.set(min(previous, deadline) if previous else deadline)
+    try:
+        yield
+    finally:
+        RECONCILE_DEADLINE.reset(marker)
+
+
 class LabError(RuntimeError):
     """A required dependency or lab operation failed."""
 
 
+def bounded_timeout(command, timeout):
+    if (deadline := RECONCILE_DEADLINE.get()) is not None:
+        timeout = min(timeout, deadline - monotonic())
+        if timeout <= 0:
+            raise subprocess.TimeoutExpired(command, 0)
+    return timeout
+
+
 def run(*args, timeout=25, check=True, capture=True, input_text=None, env=None, cwd=None):
+    timeout = bounded_timeout(args[0], timeout)
     result = subprocess.run(
         args,
         text=True,

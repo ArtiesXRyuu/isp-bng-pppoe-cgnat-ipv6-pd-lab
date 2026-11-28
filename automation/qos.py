@@ -3,6 +3,7 @@
 import json
 import re
 import subprocess
+import sys
 from dataclasses import dataclass
 from decimal import Decimal
 
@@ -57,7 +58,7 @@ def stats(row):
     return values
 
 
-def verify_tc(qdiscs, classes, filters, rate, *, police_text=None):
+def verify_tc(qdiscs, classes, filters, rate, *, police_text=None, kernel=None, root_filters=()):
     """Verify the pinned TBF plus one match-all u32 police action."""
     require(
         all(isinstance(rows, list) for rows in (qdiscs, classes, filters)),
@@ -84,7 +85,7 @@ def verify_tc(qdiscs, classes, filters, rate, *, police_text=None):
         for entry in filters
         for action in entry.get("options", {}).get("actions", [])
     ]
-    require(len(actions) == 1, "expected exactly one shared ingress action")
+    require(len(actions) == 1 and not root_filters, "unexpected shaping or policing actions")
     entry, police = actions[0]
     opts = entry["options"]
     match = opts.get("match")
@@ -100,6 +101,9 @@ def verify_tc(qdiscs, classes, filters, rate, *, police_text=None):
         and not opts.get("skip_sw")
         and not opts.get("link")
         and not opts.get("fwmark_mask")
+        and not opts.get("input_dev")
+        and not opts.get("offset_mask")
+        and not opts.get("hash_mask")
         and police.get("kind") == "police",
         "ingress policer is missing or does not cover both IP families",
     )
@@ -127,12 +131,35 @@ def verify_tc(qdiscs, classes, filters, rate, *, police_text=None):
     )
     control = police_options.get("control_action", police.get("control_action", {}))
     require(control.get("type") == "drop", "policer does not drop excess traffic")
+    if kernel is not None:
+        require(
+            kernel["index"] == police.get("index")
+            and kernel["rate"] == rate.bytes_per_second[1]
+            and kernel["exceed"] == 2
+            and kernel["conform"] == 0
+            and kernel["burst_ticks"] > 0,
+            "kernel police identity, exact rate, or conform/exceed action differs",
+        )
+        source = "tc JSON with exact rtnetlink police rate"
+    elif police_text is not None:
+        source = "rounded iproute2 text; exact rate unverified"
     burst = positive(root_options, "burst")
-    limit = {key: root_options[key] for key in ("limit", "latency") if key in root_options}
+    limit = {key: root_options[key] for key in ("limit", "latency", "lat") if key in root_options}
     require(
         bool(limit) and all(type(value) in (float, int) and value > 0 for value in limit.values()),
         "missing TBF queue bounds",
     )
+    if kernel is not None:
+        down, up = rate.bytes_per_second
+        # The pinned [shaper] defaults use a 100 ms downstream burst,
+        # a 50 ms queue and one second of upstream tokens.
+        require(
+            abs(burst - down // 10) <= 1500
+            and type(limit.get("limit")) is int
+            and abs(limit["limit"] - int(down * 0.15)) <= 1500
+            and abs(positive(police_options, "burst") - up) <= max(1500, up // 50),
+            "queue or burst differs from the pinned shaper bounds",
+        )
     return {
         "downstream": {
             "bytes_per_second": root_options["rate"],
@@ -146,6 +173,13 @@ def verify_tc(qdiscs, classes, filters, rate, *, police_text=None):
             **stats(police),
         },
         "classifier": "u32/all",
+        "identity": {
+            "root": root["handle"],
+            "ingress": ingress[0]["handle"],
+            "filter": opts.get("fh"),
+            "police": police.get("index"),
+        },
+        "police_kernel": kernel,
         "police_quantity_source": source,
         "classes": len(classes),
     }
@@ -184,7 +218,7 @@ def device(fixture, target):
     return row["ifindex"], int(row["group"]) if row.get("group") not in (None, "default") else 0
 
 
-def inspect(fixture, subscriber, instance, target=None):
+def inspect(fixture, subscriber, instance, target=None, *, admission=False):
     aaa = fixture.aaa
     target = live_target(fixture, subscriber) if target is None else target
     require(
@@ -193,10 +227,14 @@ def inspect(fixture, subscriber, instance, target=None):
     )
     index, group = device(fixture, target)
     require(
-        group == device_group(instance, {**target, "ifindex": index}),
+        group == device_group(instance, {**target, "ifindex": index}) or (admission and group == 0),
         "PPP kernel device group differs from the authentic session",
     )
-    original = aaa.db.subscriber(subscriber)
+    from automation.throughput import policy_revision
+
+    original = (
+        policy_revision(aaa.db, subscriber) if (fixture.path / "bgp.json").is_file() else None
+    )
     rate = parse_filter_id(current_rate(aaa.db, subscriber))
     columns = (*COLUMNS, "radius-class", "rate-limit")
     rows = parse_sessions(
@@ -214,24 +252,21 @@ def inspect(fixture, subscriber, instance, target=None):
     require(
         len(limits) == 1 and parse_filter_id(limits[0]) == rate, "SQL and live NAS rates differ"
     )
-    raw = [
-        json.loads(
-            fixture.exec(
-                target["node"],
-                "tc",
-                "-j",
-                "-d",
-                "-s",
-                kind,
-                "show",
-                "dev",
-                target["interface"],
-                *extra,
-                timeout=4,
-            ).stdout
-        )
-        for kind, extra in (("qdisc", ()), ("class", ()), ("filter", ("parent", "ffff:")))
-    ]
+    script = (
+        'set -e; tc -j -r -s qdisc show dev "$1"; tc -j -d -s class show dev "$1"; '
+        'tc -j -d -s filter show dev "$1" parent ffff:; tc -j filter show dev "$1" root'
+    )
+    output = fixture.exec(
+        target["node"], "sh", "-ec", script, "stage08-tc", target["interface"], timeout=4
+    ).stdout.lstrip()
+    decoder = json.JSONDecoder()
+    raw = []
+    for _ in range(4):
+        rows, used = decoder.raw_decode(output)
+        raw.append(rows)
+        output = output[used:].lstrip()
+    require(not output, "unexpected trailing tc evidence")
+    root_filters = raw.pop()
     police = [
         entry
         for row in raw[2]
@@ -255,21 +290,37 @@ def inspect(fixture, subscriber, instance, target=None):
             target["interface"],
             "parent",
             "ffff:",
-            timeout=4,
+            timeout=3,
         ).stdout
-    shaping = verify_tc(*raw, rate, police_text=text)
+    from automation.lab_namespace import namespace_run
+
+    action = json.loads(
+        namespace_run(
+            fixture.rows[target["node"]],
+            sys.executable,
+            "-m",
+            "automation.tc_police",
+            str(index),
+            timeout=3,
+        ).stdout
+    )
+    shaping = verify_tc(*raw, rate, police_text=text, kernel=action, root_filters=root_filters)
+    live = live_target(fixture, subscriber)
+    profile = aaa.db.subscriber(subscriber)["profile"]
     require(
-        live_target(fixture, subscriber) == target
+        live is not None
+        and all(target.get(key) == value for key, value in live.items())
         and device(fixture, target) == (index, group)
         and open_record(aaa, target) == target["class"]
-        and aaa.db.subscriber(subscriber)["profile"] == original["profile"]
+        and (original is None or original == policy_revision(aaa.db, subscriber))
+        and (original is None or profile == original["profile"])
         and parse_filter_id(current_rate(aaa.db, subscriber)) == rate,
         "PPP generation or SQL plan changed during tc inspection",
     )
     return {
         "state": "ready",
         "subscriber": subscriber,
-        "profile": original["profile"],
+        "profile": profile,
         "interface": target["interface"],
         "ifindex": index,
         "group": group,
@@ -281,6 +332,18 @@ def inspect(fixture, subscriber, instance, target=None):
         "upload_kbps": rate.upload,
         "tc": shaping,
     }
+
+
+def admits(fixture, instance, target):
+    if not (fixture.path / "bgp.json").is_file():
+        return True
+    try:
+        return (
+            inspect(fixture, target["subscriber"], instance, target, admission=True)["state"]
+            == "ready"
+        )
+    except ERRORS:
+        return False
 
 
 def status(fixture, instance):

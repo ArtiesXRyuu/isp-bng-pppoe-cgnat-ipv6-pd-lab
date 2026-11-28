@@ -101,29 +101,46 @@ def test_timeout_records_failure(tmp_path):
     assert json.loads(record.read_text())["status"] == "timeout"
 
 
-def test_profile_restored_even_if_plan_test_fails(monkeypatch):
-    context = {"profile": "basic"}
+def test_profile_restored_even_if_plan_test_fails(monkeypatch, tmp_path):
+    context = {"profile": "basic", "revision": "current"}
+    restored = []
     bench = SimpleNamespace(
         profile="smoke",
-        aaa=SimpleNamespace(db=SimpleNamespace(subscriber=lambda user: context.copy())),
+        path=tmp_path,
+        output=tmp_path,
+        info={"instance": "test"},
+        aaa=SimpleNamespace(db=None),
+        bgp=SimpleNamespace(state=lambda: {"identity": "deployment"}),
+        restore_plan=lambda user, plan: restored.append((user, plan)),
     )
     calls = []
 
-    def change(profile, user, plan):
-        calls.append((profile, user, plan))
+    def change(profile, user, plan, *, operation, restoring=False):
+        assert throughput.plan_record(tmp_path)["state"] == "pending"
+        assert throughput.plan_record(tmp_path)["operation"] == operation
+        calls.append((profile, user, plan, restoring))
         context["profile"] = plan
-        return {"profile": plan, "runtime": "CoA-ACK; verified"}
+        return {"sql": context.copy(), "runtime": "CoA-ACK; verified"}
 
     monkeypatch.setattr(throughput, "change_plan", change)
+    monkeypatch.setattr(throughput, "policy_revision", lambda db, sub: context.copy())
     with pytest.raises(RuntimeError):
         with throughput.temporary_plan(bench, "SUB-001", "standard") as applied:
             raise RuntimeError("failed test")
-    assert calls == [("smoke", "SUB-001", "standard"), ("smoke", "SUB-001", "basic")]
-    assert applied["restoration"] == {"profile": "basic", "runtime": "CoA-ACK; verified"}
+    assert calls == [("smoke", "SUB-001", "standard", False), ("smoke", "SUB-001", "basic", True)]
+    assert restored == [("SUB-001", "basic")]
+    assert applied["restoration"]["sql"]["profile"] == "basic"
+    assert throughput.plan_record(tmp_path)["state"] == "complete"
 
 
 def test_summary_rejects_session_replacement_and_wrong_capacity():
-    trial = {"family": 6, "direction": "download", "streams": 1, "offered_bps": None}
+    trial = {
+        "family": 6,
+        "direction": "download",
+        "streams": 1,
+        "offered_bps": None,
+        "protocol": "tcp",
+    }
     result = {
         "instance": "test",
         "generation": "g",
@@ -135,7 +152,14 @@ def test_summary_rejects_session_replacement_and_wrong_capacity():
         "exit": 0,
         "cpu": {"bng": {"cores": 0.1, "quota": 100000, "period": 100000, "throttled_usec": 0}},
     }
-    baseline = {"instance": "test", "trial": trial, "receiver_bps": 32_000_000}
+    baseline = {
+        "instance": "test",
+        "trial": trial,
+        "receiver_bps": 32_000_000,
+        "scope": "subscriber",
+        "session": result["session"],
+        "generation": "g",
+    }
     assert throughput.summarize([[result]] * 3, baseline)["status"] == "PASS"
     with pytest.raises(LabError, match="session"):
         throughput.summarize(
@@ -160,3 +184,75 @@ def test_summary_checks_cpu_capacity_pressure():
     }
     baseline = {"instance": "test", "trial": trial, "receiver_bps": 7_000_000}
     assert throughput.summarize([[row]] * 3, baseline)["status"] == "INCONCLUSIVE"
+
+
+@pytest.mark.parametrize("delay", [0.05, 10, 27])
+def test_dual_stack_rates_require_receiver_overlap(delay):
+    def row(start):
+        return {
+            "receiver_intervals": [[second, second + 1, 1_000_000] for second in range(25)],
+            "seconds": 25,
+            "earliest_measurement_start": start,
+            "latest_measurement_start": start + 0.02,
+            "measured_interval_start": [start, start + 0.02],
+            "measured_interval_end": [start + 25, start + 25.02],
+        }
+
+    result = throughput.shared_goodput([row(10), row(10 + delay)])
+    if delay > 5:
+        assert result is None
+    else:
+        assert 24 <= result["seconds"] <= 25
+        assert result["lower_bps"] <= 16_000_000 <= result["upper_bps"]
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "missing", "ended", "sender"])
+def test_measured_iperf_intervals_reject_invalid_sequences(fault):
+    samples = [
+        {"sum": {"start": i, "end": i + 1, "bytes": 10, "omitted": False, "sender": False}}
+        for i in range(3)
+    ]
+    if fault == "duplicate":
+        samples.append(samples[-1])
+    elif fault == "missing":
+        samples.pop(1)
+    elif fault == "ended":
+        samples[1]["sum"]["end"] = 1
+    elif fault == "sender":
+        samples[1]["sum"]["sender"] = True
+    with pytest.raises(LabError):
+        throughput.intervals({"intervals": samples}, sender=False, omitted=0)
+
+
+def test_plan_reservation_survives_process_lock_release(tmp_path):
+    record = tmp_path / "stage08-plan.json"
+    record.write_text('{"state":"pending"}')
+    with pytest.raises(LabError, match="recovery is pending"):
+        with throughput.reserve(tmp_path):
+            pass
+    with throughput.reserve(tmp_path, recovery=True):
+        with pytest.raises(LabError, match="active Stage 08"):
+            throughput.mutation_available(tmp_path)
+
+
+def test_counter_integrity_rejects_unrelated_or_reset_workloads():
+    row = {
+        "sender_bytes": 2_000_000,
+        "sender_intervals": [[0, 1, 2_000_000]],
+        "sender_warmup_bytes": 0,
+        "lost_packets": 0,
+    }
+    trial = Trial(4, "upload", 1, "udp", 16_000_000)
+    with pytest.raises(LabError, match="counters"):
+        throughput.correlate_counters(
+            [row],
+            [trial],
+            {
+                "upstream": {"bytes": 10, "packets": 2, "drops": 0},
+            },
+        )
+    with pytest.raises(LabError, match="reset"):
+        throughput.tc_delta(
+            {"tc": {"upstream": {"bytes": 500}, "downstream": {"bytes": 500}}},
+            {"tc": {"upstream": {"bytes": 10}, "downstream": {"bytes": 10}}},
+        )

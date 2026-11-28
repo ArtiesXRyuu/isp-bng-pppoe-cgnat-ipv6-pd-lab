@@ -3,7 +3,7 @@
 import subprocess
 import sys
 
-from automation.runtime import LabError, run
+from automation.runtime import LabError, execution_budget, run
 from automation.stage02 import ROOT
 
 INTERVAL = 5
@@ -104,13 +104,22 @@ def cycle(path, expected_instance, family="cgnat"):
                 ipv6 = ipv6_context(path, plan, info, rows, aaa)
                 fixture = Fixture(path, path.name, rows, execute, docker, aaa=aaa)
                 fixture.state()
-                ipv6.sync(fixture)
+                if plan.get("bgp"):
+                    with execution_budget(19):
+                        ipv6.sync(fixture)
+                else:
+                    ipv6.sync(fixture)
                 return
             cgnat = cgnat_context(path, plan, info, rows, aaa).configured()
             fixture = Fixture(path, path.name, rows, execute, docker, aaa=aaa, cgnat=cgnat)
             fixture.state()
-            cgnat.ensure_collector()
-            cgnat.sync(fixture)
+            if plan.get("bgp"):
+                with execution_budget(19):
+                    cgnat.ensure_collector()
+                    cgnat.sync(fixture)
+            else:
+                cgnat.ensure_collector()
+                cgnat.sync(fixture)
     except LabError as exc:
         if isinstance(exc.__cause__, BlockingIOError):
             print(f"{family} reconciliation deferred by the shared lab lock", file=sys.stderr)

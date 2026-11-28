@@ -3,18 +3,24 @@
 import hashlib
 import json
 import subprocess
-from ipaddress import ip_network
+from ipaddress import ip_address, ip_network
 from pathlib import Path
 from time import monotonic
 
+from automation.bgp_fib import provider_addresses, verify_lookup, verify_routes, verify_rules
 from automation.ipam.validate import load_inventory
+from automation.ipv4_routes import ROUTE_PROTOCOL, build_routes, endpoint
 from automation.ipv4_routes import Route as IPv4Route
+from automation.ipv6_routes import PROTO
 from automation.ipv6_routes import Route as IPv6Route
+from automation.ipv6_routes import build_routes as ipv6_routes
+from automation.nat_allocator.allocator import allocate
 from automation.nat_events import atomic_json
 from automation.pppoe import poll, private_file, require
 from automation.render_bgp import FAMILIES, NODES, plan, render_router
 from automation.runtime import LabError
 from automation.throughput import CAPACITY_PORT
+from automation.topology import make_plan
 
 TABLE = "inet isp_stage08"
 RUN = "/run/frr"
@@ -195,11 +201,74 @@ def verify_zebra(zebra, peer):
         )
 
 
+def daemon_fingerprint(pid, lines, daemon):
+    stat = lines[0]
+    fields = stat[stat.rindex(")") + 2 :].split()
+    path = f"{RUN}/stage08-{daemon}.conf"
+    require(
+        stat.startswith(f"{pid} ({daemon}) ")
+        and fields[0] not in {"Z", "X"}
+        and tuple(lines[1:])
+        == (
+            f"/usr/lib/frr/{daemon}",
+            "-f",
+            path,
+            "-i",
+            f"{RUN}/stage08-{daemon}.pid",
+            "-P",
+            "0",
+        ),
+        "FRR process identity differs from the launched daemon",
+    )
+    return [pid, int(fields[19])]
+
+
+def policy_config(text):
+    """Compare all routing-affecting clauses, normalized by FRR configuration context."""
+    rows = []
+    context = ()
+    optional_traditional = {"bgp ebgp-requires-policy", "bgp network import-check"}
+    for raw in text.splitlines():
+        line = " ".join(raw.split())
+        if not line:
+            continue
+        if line in ("!", "exit", "end", "exit-address-family"):
+            if line == "exit-address-family":
+                context = context[:1]
+            elif line in {"exit", "end"} or raw == "!":
+                context = ()
+            continue
+        if line.startswith(("router ", "route-map ")):
+            context = (line,)
+        elif line.startswith("address-family "):
+            require(len(context) == 1, "FRR AF lacks router context")
+            context = (*context, line)
+        elif line.startswith(
+            (
+                "frr version ",
+                "hostname ",
+                "log ",
+                "Building configuration",
+                "Current configuration",
+                "service integrated-vtysh-config",
+            )
+        ):
+            continue
+        elif line in optional_traditional and context and context[0].startswith("router bgp "):
+            continue
+        rows.append((context, line))
+    return sorted(rows)
+
+
 class BGP:
     def __init__(self, path, profile, instance, rows, execute, launch):
         self.path, self.instance, self.rows = path, instance, rows
         self.execute, self.launch = execute, launch
-        self.routers = plan(profile, load_inventory(path / "inventory.json"))
+        inventory = load_inventory(path / "inventory.json")
+        self.routers = plan(profile, inventory)
+        self.topology = make_plan(profile, inventory)
+        self.ipv4 = build_routes(inventory, profile, allocate(inventory, profile))
+        self.ipv6 = ipv6_routes(profile, inventory)
         self.meta = path / "bgp.json"
 
     def exec(self, node, *args, **options):
@@ -246,7 +315,7 @@ class BGP:
         require(
             gate["name"] == "transit_ready"
             and gate["type"] == "ifname"
-            and "timeout" in gate["flags"],
+            and set(gate["flags"]) == {"timeout"},
             "BGP transit set type changed",
         )
         payload = json.dumps([rules, chains], sort_keys=True)
@@ -260,20 +329,71 @@ class BGP:
         )
         return record
 
-    def fence(self, *, renew=False):
+    def fence(self, *, renew=False, uncertain=()):
+        commands = f"flush set {TABLE} transit_ready\n"
+        if renew:
+            try:
+                for node, router in self.routers.items():
+                    self.nft(
+                        node,
+                        commands + f'add element {TABLE} transit_ready {{ "{router.device}" '
+                        f"timeout {LEASE}s }}\n",
+                    )
+            except (*ERRORS, KeyboardInterrupt):
+                self.fence()
+                raise
+            return
         errors = []
         for node, router in self.routers.items():
-            commands = f"flush set {TABLE} transit_ready\n"
-            if renew:
-                commands += (
-                    f'add element {TABLE} transit_ready {{ "{router.device}" timeout {LEASE}s }}\n'
-                )
             try:
+                if node in uncertain:
+                    self.emergency(node, router.device)
                 self.nft(node, commands)
-            except ERRORS as exc:
-                errors.append(exc)
+            except ERRORS:
+                # A missing or replaced main chain may have lost its deny rule.
+                # Use an independent, dedicated table and leave the lab fenced.
+                try:
+                    self.emergency(node, router.device)
+                except ERRORS as exc:
+                    errors.append(exc)
         if errors:
-            raise LabError("BGP transit fence update failed; existing gates expire") from errors[0]
+            raise LabError("could not immediately fence both BGP peers") from errors[0]
+
+    def emergency(self, node, device):
+        table = "inet isp_stage08_block"
+        self.nft(
+            node,
+            f"add table {table}\nflush table {table}\n"
+            f"add chain {table} forward {{ type filter hook forward "
+            "priority -176; policy accept; }\n"
+            f'add rule {table} forward iifname "{device}" counter drop\n'
+            f'add rule {table} forward oifname "{device}" counter drop\n',
+        )
+
+    def daemon_identity(self, node, daemon):
+        pid_path = f"{RUN}/stage08-{daemon}.pid"
+        text = self.exec(node, "cat", pid_path, timeout=2).stdout.strip()
+        require(text.isdecimal() and 1 < int(text) < 2**31, "missing or invalid FRR PID")
+        pid = int(text)
+        shell = r'set -e; test -S "$2"; cat "/proc/$1/stat"; tr "\000" "\n" < "/proc/$1/cmdline";'
+        args = self.exec(
+            node,
+            "sh",
+            "-ec",
+            shell,
+            "stage08-daemon",
+            str(pid),
+            f"{RUN}/{daemon}.vty",
+            timeout=2,
+        ).stdout.splitlines()
+        return daemon_fingerprint(pid, args, daemon)
+
+    def verify_runtime_policy(self, node, router):
+        actual = self.exec(
+            node, "/usr/bin/vtysh", "-d", "bgpd", "-c", "show running-config", timeout=3
+        ).stdout
+        expected = render_router(router)
+        require(policy_config(actual) == policy_config(expected), "running FRR policy differs")
 
     def start_node(self, node, router):
         for binary in ("/usr/lib/frr/zebra", "/usr/lib/frr/bgpd", "/usr/bin/vtysh"):
@@ -281,6 +401,9 @@ class BGP:
         # FRR uses its package-managed frr/frrvty groups. The unique deployment
         # starts with no enabled FRR daemons or pre-existing listener.
         self.exec(node, "install", "-d", "-m", "0775", "-o", "frr", "-g", "frrvty", RUN, timeout=4)
+        for daemon in ("zebra", "bgpd"):
+            for artifact in (f"{RUN}/stage08-{daemon}.pid", f"{RUN}/{daemon}.vty"):
+                self.exec(node, "test", "!", "-e", artifact, timeout=2)
         zebra = f"frr defaults traditional\nhostname {node}\nlog stdout\n"
         for daemon, body in (("zebra", zebra), ("bgpd", render_router(router))):
             conf = f"{RUN}/stage08-{daemon}.conf"
@@ -304,14 +427,14 @@ class BGP:
                 "0",
                 timeout=5,
             )
-            poll(
-                lambda daemon=daemon, node=node: self.exec(
-                    node, "test", "-S", f"{RUN}/{daemon}.vty", check=False, timeout=2
-                ).returncode
-                == 0,
-                f"{node} {daemon} VTY socket",
-                8,
-            )
+
+            def ready(node=node, daemon=daemon):
+                try:
+                    return self.daemon_identity(node, daemon)
+                except ERRORS:
+                    return None
+
+            yield daemon, poll(ready, f"{node} {daemon} process and VTY socket", 8)
 
     def remove_static(self, cgnat, ipv6):
         for routes, cls in ((cgnat.plan["routes"], IPv4Route), (ipv6.plan["routes"], IPv6Route)):
@@ -342,8 +465,10 @@ class BGP:
             }
             atomic_json(self.meta, record)
             self.exec("edge-01", *IPv6Route("edge-01", "2001:db8:1000::/48").argv(), timeout=3)
-            for node, router in self.routers.items():
-                self.start_node(node, router)
+            record["daemons"] = {
+                node: dict(self.start_node(node, router)) for node, router in self.routers.items()
+            }
+            atomic_json(self.meta, record)
             self.remove_static(cgnat, ipv6)
             poll(lambda: self.status()["control_plane_ready"], "BGP RIB/FIB convergence", 35)
             cgnat.verify_routes()
@@ -369,6 +494,92 @@ class BGP:
             expected = {"*:179", "0.0.0.0:179"} if peer.family == 4 else {"*:179", "[::]:179"}
             require(binding in expected and '"bgpd"' in line, "BGP listening socket differs")
 
+    def forwarding_probes(self, node, peer, static):
+        # The probes use the actual simulator source and the subscriber return
+        # spaces with the ingress device a forwarded packet would enter on.
+        v4 = peer.family == 4
+        provider = self.ipv4 if v4 else self.ipv6
+        simulator = provider["simulation"]
+        edge = node == "edge-01"
+        if v4:
+            sources = [(prefix.split("/")[0], "cgn0") for prefix in self.ipv4["external"]]
+        else:
+            sources = [
+                (str(ip_network(prefix).network_address + 1), route["device"])
+                for prefix in self.ipv6["pools"].values()
+                for route in persistent_routes(self.ipv6["routes"], "edge-01", True)
+                if route["prefix"] == prefix
+            ]
+        for address, local in sources:
+            if edge:
+                owned = next(
+                    row
+                    for row in static
+                    if ip_address(address) in ip_network(row["destination" if v4 else "prefix"])
+                    and row.get("device")
+                )
+                yield address, simulator, local, peer.remote, peer.device
+                yield simulator, address, peer.device, owned["gateway"], local
+            else:
+                interface = endpoint(provider["links"]["upstream-internet"], "UPSTREAM-01")[
+                    "interface"
+                ]
+                yield address, simulator, peer.device, None, interface
+                yield simulator, address, interface, peer.remote, peer.device
+
+    def effective_fib(self, node, peer, kernel):
+        verify_kernel(kernel, peer)
+        family = peer.family
+        ip = ("ip", f"-{family}", "-j")
+        verify_rules(self.json(node, *ip, "rule", "show"), family)
+        live_addresses = self.json(node, *ip, "addr", "show")
+        require(
+            any(
+                item["ifname"] == peer.device and {"UP", "LOWER_UP"} <= set(item["flags"])
+                for item in live_addresses
+            ),
+            "the owned transit link has no carrier",
+        )
+        addresses = provider_addresses(self.topology, node, live_addresses, family)
+        v4 = family == 4
+        static = persistent_routes((self.ipv4 if v4 else self.ipv6)["routes"], node, True)
+        expected = {
+            (
+                row["destination" if v4 else "prefix"],
+                "main",
+                "unicast" if row.get("device") else "blackhole",
+                row["device"],
+                row["gateway"],
+                ROUTE_PROTOCOL if v4 else PROTO,
+            )
+            for row in static
+        }
+        expected.update(
+            (dst, "main", "unicast", peer.device, peer.remote, "bgp") for dst in peer.imported
+        )
+        nexthops = {}
+        if any("nhid" in row for row in kernel):
+            for row in self.json(node, *ip, "nexthop", "show"):
+                if "group" not in row and not row.get("blackhole"):
+                    nexthops[row["id"]] = (row.get("gateway"), row.get("dev"))
+        verify_routes(kernel, expected, addresses, family, nexthops)
+        probes = list(self.forwarding_probes(node, peer, static))
+        # Submit the independent route probes in one bounded owned exec.
+        arguments = [part for src, dst, ingress, _, _ in probes for part in (src, dst, ingress)]
+        script = (
+            'family="$1"; shift; while [ "$#" -gt 0 ]; do '
+            'ip "$family" -j route get "$2" from "$1" iif "$3"; shift 3; done'
+        )
+        output = self.exec(
+            node, "sh", "-ec", script, "stage08-fib", f"-{family}", *arguments, timeout=4
+        ).stdout
+        decoder = json.JSONDecoder()
+        for src, dst, ingress, via, out in probes:
+            result, used = decoder.raw_decode(output)
+            output = output[used:].lstrip()
+            verify_lookup(result, src, dst, ingress, via, out)
+        require(not output.strip(), "unexpected extra effective route evidence")
+
     def status(self):
         state = self.state()
         results = {}
@@ -380,6 +591,13 @@ class BGP:
 
             def firewall(node=node, router=router, detail=detail):
                 guard_state = self.guard_state(node)
+                tables = self.json(node, "nft", "-j", "list", "tables")["nftables"]
+                require(
+                    not any(
+                        obj.get("table", {}).get("name") == "isp_stage08_block" for obj in tables
+                    ),
+                    "BGP emergency fence is installed",
+                )
                 require(
                     self.guard_fingerprint(guard_state) == state["firewall"][node],
                     "BGP transit firewall changed",
@@ -391,19 +609,28 @@ class BGP:
                     (member,) = members
                     element = member["elem"]
                     require(
-                        element["val"] == router.device and 0 <= element["expires"] <= LEASE,
+                        element["val"] == router.device
+                        and type(element["expires"]) in (int, float)
+                        and 0 <= element["expires"] <= LEASE
+                        and type(element.get("timeout", LEASE)) in (int, float)
+                        and 0 < element.get("timeout", LEASE) <= LEASE,
                         "invalid BGP transit grant",
                     )
                     detail["transit_enabled"] = element["expires"] > 0
 
+            def daemon_ready(node, daemon):
+                require(
+                    self.daemon_identity(node, daemon) == state["daemons"][node][daemon],
+                    "FRR process restarted or was replaced",
+                )
+
             checks = {
+                "policy": lambda node=node, router=router: self.verify_runtime_policy(node, router),
                 "listeners": lambda node=node, router=router: self.listeners(node, router),
                 "firewall": firewall,
             }
             for daemon in ("zebra", "bgpd"):
-                checks[daemon] = lambda daemon=daemon, node=node: self.exec(
-                    node, "/usr/bin/vtysh", "-d", daemon, "-c", "show version", timeout=3
-                )
+                checks[daemon] = lambda daemon=daemon, node=node: daemon_ready(node, daemon)
             for name, read in checks.items():
                 try:
                     read()
@@ -439,7 +666,7 @@ class BGP:
                     kernel = self.json(
                         node, "ip", f"-{peer.family}", "-j", "route", "show", "table", "all"
                     )
-                    verify_kernel(kernel, peer)
+                    self.effective_fib(node, peer, kernel)
                     ready["kernel_fib"] = ready["forbidden"] = True
                 except ERRORS:
                     continue
@@ -448,6 +675,7 @@ class BGP:
             and detail["firewall"]
             and detail["zebra"]
             and detail["bgpd"]
+            and detail["policy"]
             and all(all(detail[af].values()) for af in FAMILIES.values())
             for detail in results.values()
         )
@@ -461,12 +689,25 @@ class BGP:
         }
 
     def reconcile(self):
-        require(self.state()["phase"] == "configured", "BGP remains fenced after partial setup")
+        from automation.runtime import execution_budget
+
         try:
-            require(self.status()["control_plane_ready"], "BGP route verification failed")
-            self.fence(renew=True)
+            state = self.state()
         except ERRORS:
-            self.fence()
+            self.fence(uncertain=set(self.routers))
+            raise
+        uncertain = set()
+        try:
+            require(state["phase"] == "configured", "BGP remains fenced after partial setup")
+            with execution_budget(14):
+                result = self.status()
+                uncertain = {
+                    node for node, row in result.get("nodes", {}).items() if not row["firewall"]
+                }
+                require(result["control_plane_ready"], "BGP route verification failed")
+            self.fence(renew=True)
+        except (*ERRORS, KeyboardInterrupt):
+            self.fence(uncertain=uncertain)
             raise
 
     def transit(self, up):
@@ -477,9 +718,9 @@ class BGP:
 
     def withdrawn(self):
         for node, router in self.routers.items():
+            summary = self.vty(node, "show bgp summary")
             for peer in router.peers:
                 af = FAMILIES[peer.family]
-                summary = self.vty(node, "show bgp summary")
                 if summary[f"{af}Unicast"]["peers"][peer.remote]["state"] == "Established":
                     return False
                 imported = set(peer.imported)
@@ -488,10 +729,38 @@ class BGP:
                 cmd = "show ip route" if peer.family == 4 else "show ipv6 route"
                 if imported & self.vty(node, cmd, "zebra").keys():
                     return False
-                for row in self.json(node, "ip", f"-{peer.family}", "-j", "route", "show"):
-                    if network(row["dst"], peer.family) in imported or (
-                        row.get("dev") == peer.device and row.get("gateway")
+                family = f"-{peer.family}"
+                verify_rules(self.json(node, "ip", family, "-j", "rule", "show"), peer.family)
+                for row in self.json(node, "ip", family, "-j", "route", "show", "table", "all"):
+                    if (
+                        row.get("dst") == "default"
+                        or network(row["dst"], peer.family) in imported
+                        or (row.get("dev") == peer.device and row.get("gateway"))
                     ):
+                        return False
+                provider = self.ipv4 if peer.family == 4 else self.ipv6
+                static = persistent_routes(provider["routes"], node, True)
+                for source, destination, ingress, _, device in self.forwarding_probes(
+                    node, peer, static
+                ):
+                    if device != peer.device:
+                        continue
+                    probe = self.exec(
+                        node,
+                        "ip",
+                        family,
+                        "-j",
+                        "route",
+                        "get",
+                        destination,
+                        "from",
+                        source,
+                        "iif",
+                        ingress,
+                        timeout=3,
+                        check=False,
+                    )
+                    if probe.returncode == 0:
                         return False
         return True
 

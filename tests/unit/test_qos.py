@@ -106,3 +106,35 @@ def test_iproute2_text_quantity_requires_same_json_policer_index():
     assert state["upstream"]["burst"] == 25600
     with pytest.raises(LabError):
         police_quantities("police 0x10 rate 5Mbit burst 25Kb mtu 1500b", 17)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"conform": 3},
+        {"exceed": 0},
+        {"rate": 625001},
+        {"index": 18},
+        {"burst_ticks": 0},
+    ],
+)
+def test_exact_police_parameters_cannot_hide_behind_rounded_text(bad):
+    _, _, filters = sample()
+    action = filters[0]["options"]["actions"][0]
+    kernel = {
+        "rate": action["rate"],
+        "index": action["index"],
+        "exceed": 2,
+        "conform": 0,
+        "burst_ticks": 100,
+    }
+    qdisc, classes, filters = sample()
+    qdisc[0]["options"].update(burst=312500, limit=468750)
+    filters[0]["options"]["actions"][0]["burst"] = 625000
+    verify_tc(qdisc, classes, filters, parse_filter_id("25000/5000"), kernel=kernel)
+    with pytest.raises(LabError):
+        verify_tc(qdisc, classes, filters, parse_filter_id("25000/5000"), kernel={**kernel, **bad})
+    bad_queue = deepcopy(qdisc)
+    bad_queue[0]["options"]["limit"] = 10_000_000
+    with pytest.raises(LabError, match="queue or burst"):
+        verify_tc(bad_queue, classes, filters, parse_filter_id("25000/5000"), kernel=kernel)

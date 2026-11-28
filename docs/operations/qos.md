@@ -25,3 +25,13 @@ and `install_police` creates one `ETH_P_ALL` terminal u32 selector with
 a zero key/mask. Both families share the one policer and one TBF. This
 source and parser review does not establish the operating rate in a live
 kernel. Missing, conflicting or stale state is reported as pending.
+
+Stage 08 checks that both directions are shaped before renewals in either
+protocol family. Missing or changing QoS evidence leaves the subscriber
+pending. A plan mutation first fences both affected subscriber grants.
+The tc read verifies the root hierarchy and all ingress actions, then
+binds the shared action to its kernel index and reads the exact bytes per
+second and conform/exceed decisions through rtnetlink in the owned BNG.
+Older iproute2 text supplies displayed burst information and remains
+subject to the exact kernel rate comparison. Changes to the action
+identity invalidate a performance counter delta.
