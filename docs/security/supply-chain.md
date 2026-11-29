@@ -13,18 +13,30 @@ database version and timestamps, image ID, package, installed and fixed
 versions, CVE and severity. The CycloneDX conversion uses the same package
 report and must carry the same image identity. The release gate verifies
 file hashes and current image IDs before generating a release manifest.
-Any unexcepted critical issue blocks release. Missing inputs, stale scanner
-metadata, missing SBOMs and stale builds also close the gate.
+Critical findings block release. The release gate rejects nonempty exception
+lists until an independently verifiable human approval mechanism is available.
+Approval text, a review URL and an approver name do not authorize an exception.
+The repository currently has no exceptions.
 
-Exceptions in `exceptions.yml` require the exact image ID, package, installed
-version, CVE, justification, compensating controls, owner, independent
-approver, approval review URL and expiry. Check the linked human review before
-approving a repository change. The local gate validates the checked-in
-approval record and expiry. The repository currently has no exceptions.
+The gate binds the pinned scanner and database times to a report less than
+24 hours old. The report must include the Ubuntu package inventory and
+unfiltered results. Vulnerability package/version/PURL tuples must match the
+reported packages, and the CycloneDX inventory must match exactly. Buildx
+provenance must bind image config and manifest descriptors to the Dockerfile
+invocation, platform, ordered build times and pinned Ubuntu manifest material.
+The local evidence manifest is mutable by its owner. It is not a signed
+attestation. Missing evidence, stale dependency inputs or inconsistent
+package plans keep the release gate closed.
 
 The workflows use commit-pinned Actions, `contents: read`, checkout with
-credential persistence disabled, and hosted runners. Dependency review runs
-on pull requests. Gitleaks runs in the existing validation workflow.
+credential persistence disabled, and hosted runners. GitHub-native dependency
+review for this private repository could not be verified because its API
+returned HTTP 403. The native job remains available through the
+`ENABLE_NATIVE_DEPENDENCY_REVIEW` repository variable after feature access
+is verified. The default workflow records native review as blocked and runs
+a separate static exact-pin/hash review and `pip check`. The fallback does
+not obtain GitHub vulnerability or license findings. An enabled native job
+fails visibly on dependency-policy or access errors.
 `pull_request_target`, privileged self-hosted runners and repository secrets
 are outside the security workflow contract.
 

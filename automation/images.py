@@ -98,7 +98,7 @@ def scan_image(scanner, family, image_id):
         database_metadata,
         exception_policy,
         findings,
-        sbom_components,
+        validate_scan_evidence,
     )
 
     binary, version = scanner
@@ -117,9 +117,22 @@ def scan_image(scanner, family, image_id):
             scan = Path(temporary) / "trivy.json"
             bom = Path(temporary) / "bom.json"
             cache = Path(temporary) / "cache"
+            config = Path(temporary) / "trivy.yaml"
+            config.write_text("{}\n")
+            ignore = Path(temporary) / "empty.ignore"
+            ignore.touch()
+            env = {
+                key: value
+                for key, value in local_docker_env().items()
+                if not key.startswith("TRIVY_")
+            }
             run(
                 binary,
                 "image",
+                "--config",
+                config,
+                "--ignorefile",
+                ignore,
                 "--cache-dir",
                 cache,
                 "--image-src",
@@ -134,28 +147,42 @@ def scan_image(scanner, family, image_id):
                 "--output",
                 scan,
                 image_id,
-                env=local_docker_env(),
+                env=env,
                 timeout=900,
             )
             raw = json.loads(scan.read_text())
             record["findings"] = findings(raw, image_id, exception_policy())
-            version_info = run(binary, "version", "--cache-dir", cache, "--format", "json")
+            version_info = run(
+                binary,
+                "version",
+                "--config",
+                config,
+                "--cache-dir",
+                cache,
+                "--format",
+                "json",
+                env=env,
+            )
             record["version_info"] = json.loads(version_info.stdout)
             database_metadata(record["version_info"], pinned)
             run(
                 binary,
                 "convert",
+                "--config",
+                config,
                 "--format",
                 "cyclonedx",
                 "--output",
                 bom,
                 scan,
-                env=local_docker_env(),
+                env=env,
                 timeout=120,
             )
-            sbom_components(json.loads(bom.read_text()), image_id)
+            converted = json.loads(bom.read_text())
+            record["finished"] = utcnow()
+            validate_scan_evidence(record, raw, converted, image_id, pinned)
             atomic_json(report, raw)
-            atomic_json(sbom, json.loads(bom.read_text()))
+            atomic_json(sbom, converted)
             record["report"] = {"file": report.name, "sha256": checksum(report)}
             record["sbom"] = {"file": sbom.name, "sha256": checksum(sbom)}
         if any(item["blocks"] for item in record["findings"]):
@@ -170,15 +197,11 @@ def scan_image(scanner, family, image_id):
     return record
 
 
-def build(scan):
-    lock = load_lock()
-    gate(lock, "images")
-    gate(lock, "aaa")
-    docker("info", "--format", "{{.ServerVersion}}")
+def build_inputs(lock):
     stage = lock["stage02"]
     base = stage["ubuntu_image"]
     parent = f"{base['repository']}@{base['linux_amd64_manifest']}"
-    options = {
+    return {
         **snapshot_arguments(stage["apt_snapshot"]),
         "UBUNTU_IMAGE": parent,
         "ACCEL_SHA256": stage["accel_ppp"]["sha256"],
@@ -186,6 +209,15 @@ def build(scan):
         **image_package_arguments(stage["image_packages"]),
         **aaa_package_arguments(lock["stage05"]["packages"], stage["image_packages"]),
     }
+
+
+def build(scan):
+    lock = load_lock()
+    gate(lock, "images")
+    gate(lock, "aaa")
+    docker("info", "--format", "{{.ServerVersion}}")
+    stage = lock["stage02"]
+    options = build_inputs(lock)
     args = [arg for key, value in options.items() for arg in ("--build-arg", f"{key}={value}")]
     GENERATED.mkdir(exist_ok=True)
     fingerprint = build_fingerprint()

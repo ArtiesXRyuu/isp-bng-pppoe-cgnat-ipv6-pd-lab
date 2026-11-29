@@ -23,3 +23,10 @@ the same circuit set. Immediately before transfer and before admission opens,
 the controller rechecks the previous NAS's observed listeners and sessions.
 If the CPE reconnects during verification, recovery discards evidence from the
 old session and measures the current generation before recording success.
+
+Migration 009 preserves this return path and distinguishes a retry of the
+current SQL phase from historical success. Once ownership advances, a prior
+phase's operation ID cannot authorize a mutation. Admission reservation age
+does not prove termination. An unresolved reservation in a moved circuit's
+active epoch needs an authenticated Stop or an explicit, verified ownership
+transition.

@@ -83,8 +83,8 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path, profile):
         def send(fields, *, mode="auth", secret_file=key, target=None):
             port = target or (auth_port if mode == "auth" else acct_port)
             payload = "\n".join(f"{name} = {value}" for name, value in fields.items()) + "\n"
-            # Match the runtime probe budget. The pinned client uses wall
-            # seconds for timeouts, so a one-second budget can expire on a tick.
+            # The pinned client uses whole wall seconds for timeouts. Leave
+            # headroom for signed replies during concurrent userspace checks.
             result = subprocess.run(
                 [
                     radclient,
@@ -96,7 +96,7 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path, profile):
                     "-r",
                     "1",
                     "-t",
-                    "2",
+                    "3",
                     f"127.0.0.1:{port}",
                     mode,
                 ],
@@ -220,9 +220,23 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path, profile):
             )
 
             sql("UPDATE subscribers SET status = 'active' WHERE username='SUB-001';")
-            assert "Access-Accept" in send({**auth, "Acct-Session-Id": "a123abce"})[1]
+            home_response = send({**auth, "Acct-Session-Id": "a123abce"})[1]
+            assert "Access-Accept" in home_response
             if profile == "full":
+                from ipaddress import IPv4Address
                 from uuid import uuid4
+
+                prior_class = re.search(r"Class\s*=\s*0x([0-9a-f]{32})", home_response, re.I)[1]
+                prior_acct = {
+                    **identity,
+                    "Acct-Session-Id": "a123abce",
+                    "Class": f"0x{prior_class}",
+                    "Framed-IP-Address": str(IPv4Address(assigned) + 1),
+                }
+                assert (
+                    "Accounting-Response"
+                    in send({**prior_acct, "Acct-Status-Type": "Start"}, mode="acct")[1]
+                )
 
                 standby = {
                     "NAS-Identifier": "isp-bng-02",
@@ -251,7 +265,38 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path, profile):
                 change(operation, "fence", None, fence, "isp-bng-01")
                 change(operation, "transfer", fence, epoch, "isp-bng-02")
                 change(operation, "open", epoch, epoch, "isp-bng-02")
-                assert "Access-Accept" in send(active_request, secret_file=secondary_key)[1]
+                standby_response = send(active_request, secret_file=secondary_key)[1]
+                assert "Access-Accept" in standby_response
+                standby_class = re.search(r"Class\s*=\s*0x([0-9a-f]{32})", standby_response, re.I)[
+                    1
+                ]
+                standby_acct = {
+                    **identity,
+                    **standby,
+                    "Acct-Session-Id": "b123abcd",
+                    "Class": f"0x{standby_class}",
+                    "Framed-IP-Address": "100.64.0.138",
+                }
+                assert (
+                    "Accounting-Response"
+                    in send(
+                        {**standby_acct, "Acct-Status-Type": "Start"},
+                        mode="acct",
+                        secret_file=secondary_key,
+                    )[1]
+                )
+                expect_silence({**prior_acct, "Acct-Status-Type": "Interim-Update"}, mode="acct")
+                assert (
+                    "Accounting-Response"
+                    in send({**prior_acct, "Acct-Status-Type": "Stop"}, mode="acct")[1]
+                )
+                assert (
+                    sql(
+                        "SELECT acctstoptime IS NULL FROM radacct "
+                        f"WHERE acctuniqueid='{standby_class}';"
+                    )
+                    == "t"
+                )
                 assert "Access-Reject" in send({**auth, "Acct-Session-Id": "a123abd0"})[1]
                 suspended = next(row for row in plan["circuits"] if row[0] == "SUB-006")
                 secret = sql("SELECT value FROM radcheck WHERE username='SUB-006';")

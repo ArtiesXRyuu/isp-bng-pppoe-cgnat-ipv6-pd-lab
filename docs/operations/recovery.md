@@ -27,12 +27,25 @@ a changed boot, or an unreadable journal requires owned cleanup and
 redeployment. A stopped container whose namespace cannot be verified cannot
 complete the transfer.
 
-RTO starts at the controlled admission fence and ends upon correlated HTTP
-from the actual HOST over both families, plus a verified new Class, address,
-prefix, QoS and active grants. The target is 60 seconds. The journal retains
-the phase timestamps, subscriber milestones and worst observed RTO. A result
-above 60 seconds records a missed target. Lease expiration is a safety bound,
-not proof of completed recovery.
+Planned switchover measures elapsed time from the controlled admission fence.
+It is reported as switchover duration. For confirmed unexpected Accel-PPP
+worker loss in the original owned namespace, use
+`scripts/failover.sh --profile full --mode worker-failure --apply`.
+The controller requires the prior supervisor PID/start identity to be gone,
+an unlocked supervisor, independent process and listener absence, and a
+correlated prior CGN, accounting, and PD generation. An unavailable container
+or changed namespace, missing prior evidence, or a restarted worker blocks
+the transfer. This mode does not support container-loss recovery.
+
+The runtime reports observation-to-recovery duration when the timestamp of a
+spontaneous failure is unavailable. Opt-in controlled worker-failure tests
+start the RTO clock immediately before the owned worker stop and use the
+verified recovery timestamp as the endpoint. The target is 60 seconds.
+Recovery rechecks installed CGN and IPv6 grants, the current delegated route
+and CPE address, open accounting, current PPP identity and tc enforcement.
+All subscribers need correlated dual-stack HTTP evidence in a shared
+20-second window. An expired lease or a changed generation or QoS action
+invalidates the sample.
 
 Evidence remains in private instance state. A completed operation is archived
 when a later operation starts. Destroy archives the final journal alongside

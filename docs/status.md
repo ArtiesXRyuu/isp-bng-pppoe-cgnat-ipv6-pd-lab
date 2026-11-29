@@ -457,3 +457,43 @@ RTO remain blocked. Preflight and the image-scan Make target exited 2.
 The signed Snapshot resolver and nftables dry-run exited 1 with the same
 proxy and kernel restrictions. Image builds, scans and SBOM generation did
 not run. GitHub's GraphQL PR lookup still returns HTTP 403.
+
+### Stage 09 final ownership and release hardening
+
+Draft PR #11 and its initial head `3e2c761` were verified through Git.
+Migration 009 checks current owners and the complete cohort before replay,
+reserves epochs across operations, and keeps ambiguous admission reservations
+closed. The PostgreSQL replay/concurrency test passed, and signed FreeRADIUS
+verified retirement and a genuine prior Accounting-Stop.
+
+The controller now distinguishes an explicit planned switchover from
+unexpected loss of a verified BNG worker within an intact owned namespace.
+It correlates prior state using existing CGN, accounting and PD evidence.
+Final confirmation requires current PPP, accounting, both installed grants,
+delegated route and CPE state, tc identity and recent HTTP for every circuit.
+The S01 fixture targets a distinct live IPCP address and uses both LAN and
+downstream captures. The management fixture exercises the exact allowed
+PostgreSQL path as its positive control.
+
+Release now rejects every nonempty exception list, incomplete or stale scan
+evidence, mismatched package inventories and incomplete local provenance.
+The pinned Trivy converter produced a matching CycloneDX package inventory
+from synthetic data. The GitHub API returned 403 for Dependency Graph and
+PR reads. Static dependency pin/hash review is a separate fallback. Live
+failure recovery, image builds, vulnerability scans and image-specific SBOMs
+remain blocked by the existing runtime and signed-input gates.
+
+Final verification passed all 509 unit tests, including the previous 470 and
+39 new cases. Nine PostgreSQL, five FreeRADIUS, one Accel-PPP, four FRR and
+eight iperf3 reference cases passed. One full FreeRADIUS run missed a
+standby accounting response. The isolated case passed and the complete suite
+passed after extending the fixture's bounded receive timeout. Both security
+renders, all requested static checks, exact dependency pin/hash validation,
+and both historical mapping digests passed. Migrations 001–008 remain
+byte-identical.
+
+Six opt-in runtime cases were collected and skipped. S01–S05 remain BLOCKED.
+Preflight and image scan Make targets exited 2. The snapshot resolver, release
+gate and nftables dry-run exited 1. Image builds, vulnerability scans,
+image-specific SBOMs and live RTO measurements did not run. Stage 10 remains
+dependent on the existing signed-input, runtime and acceptance gates.

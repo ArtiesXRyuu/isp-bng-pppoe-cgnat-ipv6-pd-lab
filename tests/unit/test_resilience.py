@@ -183,7 +183,9 @@ def test_missing_ppp_supervisor_does_not_hide_a_live_accel_process():
         Controller.discovered(None, fixture, "bng-01")
 
 
-@pytest.mark.parametrize("drift", ["identity", "ipv4_lease", "ipv6_lease", None])
+@pytest.mark.parametrize(
+    "drift", ["identity", "ipv4_lease", "ipv6_lease", "http", "qos", "prefix", None]
+)
 def test_finalize_preserves_only_current_recovery_evidence(scope, monkeypatch, drift):
     from contextlib import nullcontext
 
@@ -198,9 +200,10 @@ def test_finalize_preserves_only_current_recovery_evidence(scope, monkeypatch, d
         "session": "aa",
         "class": "class",
         "prefix": prefix,
-        "rto": {"seconds": 48, "met": True},
+        "observed": -12 if drift == "http" else 8,
+        "generation": {"handle": "1"},
     }
-    row.update(stage="VERIFYING", opened=True, completed={subject: evidence})
+    row.update(stage="VERIFYING", opened=True, completed={subject: evidence}, failure_start=2)
     pd = path / "pd.json"
     lease = {"prefix": prefix, "class": "class", "grant_until": 0 if drift == "ipv6_lease" else 50}
     pd.write_text(json.dumps({"pending": False, "rows": {subject: lease}}))
@@ -212,7 +215,19 @@ def test_finalize_preserves_only_current_recovery_evidence(scope, monkeypatch, d
         "session_identity": "bb" if drift == "identity" else "aa",
     }
     fixture = SimpleNamespace(sessions=lambda: [current])
+    monkeypatch.setattr(
+        module,
+        "live_target",
+        lambda *_: {"node": row["new"], "sid": "aa", "address": address, "class": "class"},
+    )
+
+    def verify_live(*_):
+        if drift == "prefix":
+            raise LabError("live delegated-prefix route is missing")
+        return {"handle": "2" if drift == "qos" else "1"}, 50
+
     controller = SimpleNamespace(
+        verify_subscriber=verify_live,
         path=path,
         fixture=lambda: fixture,
         witness_sql=lambda *_, **__: None,
@@ -231,4 +246,211 @@ def test_finalize_preserves_only_current_recovery_evidence(scope, monkeypatch, d
         assert persisted["stage"] == "VERIFYING" and persisted["completed"] == {}
     else:
         assert persisted["stage"] == "RECOVERED"
-        assert persisted["worst_rto_seconds"] == 48
+        assert persisted["worst_rto_seconds"] is None
+        assert persisted["switchover"]["seconds"] == 8
+
+
+@pytest.mark.parametrize(
+    "status,listener,process,witness",
+    [
+        (False, "", "", "774 182"),
+        (True, "", "", "774 182"),
+        (False, "2001", "", "774 182"),
+        (False, "", "accel-pppd", "774 182"),
+        (False, "", "", ""),
+    ],
+)
+def test_unexpected_worker_recovery_requires_independent_absence(
+    status, listener, process, witness
+):
+    from automation.pppoe import HELPER
+
+    def execute(node, program, *_args, **_kwargs):
+        return SimpleNamespace(
+            stdout={"ss": listener, "sh": process, HELPER: witness}.get(program, "")
+        )
+
+    fixture = SimpleNamespace(exec=execute, started=lambda node: status)
+    controller = SimpleNamespace(discovered=lambda *args: Controller.discovered(None, *args))
+    if status or listener or process or not witness:
+        with pytest.raises(LabError):
+            Controller.verify_worker_loss(controller, fixture, "bng-01")
+    else:
+        assert Controller.verify_worker_loss(controller, fixture, "bng-01") == witness
+
+
+@pytest.mark.parametrize(
+    "phase",
+    [
+        "PRIMARY_FENCED",
+        "OLD_STATE_RETIRED",
+        "OWNER_TRANSFERRED",
+        "STANDBY_ENABLED",
+        "RECONNECTING",
+        "VERIFYING",
+        "RECOVERED",
+    ],
+)
+def test_failed_journal_commit_retains_retryable_previous_phase(scope, monkeypatch, phase):
+    from automation.resilience import STAGES
+    from automation.resilience import controller as module
+
+    path, row = scope
+    prior = STAGES[STAGES.index(phase) - 1]
+    row.update(stage=prior, opened=STAGES.index(prior) >= STAGES.index("RECONNECTING"))
+    save_record(path, row)
+
+    def write(*_):
+        raise OSError("interrupted atomic journal write")
+
+    monkeypatch.setattr(module, "save_record", write)
+    with pytest.raises(OSError, match="interrupted"):
+        Controller.advance(SimpleNamespace(path=path), row, phase)
+    assert row["stage"] == load_record(path)["stage"] == prior
+    monkeypatch.setattr(module, "save_record", save_record)
+    Controller.advance(
+        SimpleNamespace(path=path),
+        row,
+        phase,
+        opened=STAGES.index(phase) >= STAGES.index("RECONNECTING"),
+    )
+    assert load_record(path)["stage"] == phase
+
+
+@pytest.mark.parametrize("damage", ["future", "missing-phase", "predecessor", None])
+def test_versioned_journal_requires_private_ordered_evidence(scope, damage):
+    from time import monotonic, time
+
+    path, row = scope
+    now = monotonic()
+    row.update(
+        version=2,
+        mode="planned",
+        failure_observed=None,
+        worker_witness=None,
+        failure_start=None,
+        created_wall=time(),
+        previous_operation=None,
+        phases={"FAILOVER_PENDING": now},
+        old_sessions={"SUB-001": {"nas": "bng-01", "class": "a" * 32, "sid": "abc", "mark": 9}},
+        completed={},
+    )
+    if damage == "future":
+        row["phases"]["FAILOVER_PENDING"] = now + 20
+    if damage == "missing-phase":
+        row["phases"].clear()
+    if damage == "predecessor":
+        row["previous_operation"] = row["operation"]
+        row["prior_epoch"] = str(uuid4())
+    save_record(path, row)
+    if damage:
+        with pytest.raises(LabError, match="invalid or stale"):
+            load_record(path)
+    else:
+        assert load_record(path) == row
+
+
+@pytest.mark.parametrize("interruption", ["after-sql", "after-listener", "after-worker"])
+def test_fence_resumes_after_partial_runtime_side_effects(scope, monkeypatch, interruption):
+    from contextlib import nullcontext
+
+    from automation.resilience import controller as module
+
+    monkeypatch.setattr(module, "lab_lock", lambda **_: nullcontext())
+    path, row = scope
+    row.update(failure_start=None, subjects=["SUB-001"])
+    save_record(path, row)
+    state = {"sql": False, "worker": True, "listeners": {"terminal"}, "cpe": True}
+    previous = row["old"]
+
+    def interrupt_here(step):
+        nonlocal interruption
+        if step == interruption:
+            interruption = None
+            raise KeyboardInterrupt
+
+    def sql(current, phase):
+        assert current["operation"] == row["operation"] and phase == "fence"
+        state["sql"] = True
+        interrupt_here("after-sql")
+
+    def command(node, protocol, object_type, action, terminal):
+        assert (node, protocol, object_type, action) == (previous, "pppoe", "interface", "del")
+        state["listeners"].remove(terminal)
+        interrupt_here("after-listener")
+
+    def stop(node):
+        if node == previous:
+            state["worker"] = False
+            interrupt_here("after-worker")
+        else:
+            state["cpe"] = False
+
+    fixture = SimpleNamespace(
+        book={
+            "bngs": {previous: {"interfaces": {"SUB-001": "terminal"}}},
+            "subscribers": {"SUB-001": {"cpe": "cpe-01"}},
+        },
+        cmd=command,
+        stop=stop,
+        started=lambda _: state["worker"],
+        exec=lambda *_, **__: None,
+        disconnected=lambda _: not state["cpe"],
+    )
+
+    def witness(current, *, enabled, fenced):
+        assert state["sql"] and not enabled and fenced
+
+    def verify_fence(*_):
+        assert not state["worker"] and not state["listeners"] and not state["cpe"]
+
+    controller = SimpleNamespace(
+        path=path,
+        sql=sql,
+        witness_sql=witness,
+        verify_fence=verify_fence,
+        fixture=lambda: fixture,
+        configure_daemon=lambda *_: None,
+        discovered=lambda *_: state["listeners"].copy(),
+    )
+    controller.advance = lambda *args, **kwargs: Controller.advance(controller, *args, **kwargs)
+    with pytest.raises(KeyboardInterrupt):
+        Controller.fence(controller, row)
+    assert load_record(path)["stage"] == "FAILOVER_PENDING"
+    Controller.fence(controller, load_record(path))
+    assert load_record(path)["stage"] == "PRIMARY_FENCED"
+
+
+def test_reconnected_clients_are_not_started_twice_after_interruption(scope, monkeypatch):
+    from contextlib import nullcontext
+
+    from automation.resilience import controller as module
+
+    monkeypatch.setattr(module, "lab_lock", lambda **_: nullcontext())
+    path, row = scope
+    row.update(stage="RECONNECTING", opened=True, old_sessions={"SUB-001": {}, "SUB-002": {}})
+    save_record(path, row)
+    started = []
+
+    def connect(subscriber):
+        started.append(subscriber)
+        if len(started) == 1:
+            raise KeyboardInterrupt
+
+    fixture = SimpleNamespace(
+        book={"subscribers": {sub: {"cpe": sub} for sub in row["old_sessions"]}},
+        started=lambda node: node in started,
+        connect=connect,
+    )
+    controller = SimpleNamespace(
+        path=path,
+        fixture=lambda: fixture,
+        witness_sql=lambda *_, **__: None,
+        aaa=SimpleNamespace(db=SimpleNamespace(subscriber_state=lambda _: "active")),
+    )
+    controller.advance = lambda *args, **kwargs: Controller.advance(controller, *args, **kwargs)
+    with pytest.raises(KeyboardInterrupt):
+        Controller.start_clients(controller, row)
+    Controller.start_clients(controller, load_record(path))
+    assert started == ["SUB-001", "SUB-002"]
+    assert load_record(path)["stage"] == "VERIFYING"

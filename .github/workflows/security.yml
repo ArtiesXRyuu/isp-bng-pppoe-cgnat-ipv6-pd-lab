@@ -18,9 +18,16 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install --require-hashes -r requirements-dev.txt
       - run: make check-security check-session-policy check-resilience check-supply-chain PYTHON=python
+      - name: Static dependency pin and hash review
+        run: |
+          python -m automation.security_gate dependency-fallback
+          python -m pip check
+      - name: Report native dependency review capability
+        if: github.event_name == 'pull_request' && vars.ENABLE_NATIVE_DEPENDENCY_REVIEW != 'true'
+        run: echo "GitHub-native dependency review is BLOCKED pending private repository feature verification." >> "$GITHUB_STEP_SUMMARY"
 
   dependency-review:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && vars.ENABLE_NATIVE_DEPENDENCY_REVIEW == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

@@ -72,7 +72,7 @@ def test_s01_service_allowlist_denies_unapproved_management_path(lab, tmp_path):
     address_from = plan["nodes"]["host-01"]["management_ip"]
     trusted_source = plan["nodes"]["aaa-01"]["management_ip"]
     with collect(tmp_path / "management", bench.fixture, (point,), seconds=12) as trace:
-        execute(bench.rows["aaa-01"], "ping", "-4", "-c", "1", "-W", "1", address, timeout=3)
+        assert bench.aaa.sql_network_ready()
         dropped = counter(host, "output")
         result = execute(
             host,
@@ -89,8 +89,18 @@ def test_s01_service_allowlist_denies_unapproved_management_path(lab, tmp_path):
         )
         assert result.returncode != 0
         assert counter(host, "output") > dropped
+        assert bench.aaa.sql_network_ready()
     assert any(
-        row.get("src_ip") == trusted_source and row.get("dst_ip") == address for row in trace[point]
+        row.get("src_ip") == trusted_source
+        and row.get("dst_ip") == address
+        and row.get("ip_protocol") == 6
+        for row in trace[point]
+    )
+    assert any(
+        row.get("src_ip") == address
+        and row.get("dst_ip") == trusted_source
+        and row.get("ip_protocol") == 6
+        for row in trace[point]
     )
     assert not any(
         row.get("src_ip") == address_from
@@ -116,15 +126,36 @@ def test_s01_ordinary_hosts_cannot_forward_to_another_subscriber(lab, tmp_path):
         for entry in row["addr_info"]
         if ip_address(entry["local"]) in ip_network(route)
     )
-    point = (other["host"], bench.ipv6.host_interface(other["host"]))
-    targets = (other["host_ip"], ipv6)
-    with collect(tmp_path / "subscriber", bench.fixture, (point,), seconds=12) as trace:
-        state = bench.rows[source["cpe"]]
-        before = (
-            drop_packets(state, "ppp_lan_drop"),
-            drop_packets(state, "ipv6_forward_drop"),
+    sessions = {item["subscriber"]: item for item in bench.fixture.sessions()}
+    destination = sessions["SUB-002"]
+    ipcp = destination["local"]
+    assert ip_address(ipcp) not in ip_network(f"{source['host_ip']}/24", strict=False)
+    assert ipcp != sessions["SUB-001"]["local"]
+    path = json.loads(
+        bench.fixture.exec(source["host"], "ip", "-j", "-4", "route", "get", ipcp).stdout
+    )
+    assert path[0]["dev"] == bench.ipv6.host_interface(source["host"])
+    assert path[0]["gateway"] == source["lan_local"]
+
+    ingress = (source["cpe"], source["lan"])
+    egress = (source["cpe"], sessions["SUB-001"]["cpe_interface"])
+    nas = (destination["bng"], destination["bng_interface"])
+    host = (other["host"], bench.ipv6.host_interface(other["host"]))
+    targets = (ipcp, ipv6)
+    for family in (4, 6):
+        poll(
+            lambda family=family: service(bench, source["host"], family),
+            "legitimate traffic before isolation probe",
+            90,
         )
-        for family, target in zip((4, 6), targets, strict=True):
+    with collect(
+        tmp_path / "subscriber", bench.fixture, (ingress, egress, nas, host), seconds=14
+    ) as trace:
+        state = bench.rows[source["cpe"]]
+        for family, target, counter_name in zip(
+            (4, 6), targets, ("ppp_lan_drop", "ipv6_forward_drop"), strict=True
+        ):
+            before = drop_packets(state, counter_name)
             sent = bench.fixture.exec(
                 source["host"],
                 "ping",
@@ -138,39 +169,47 @@ def test_s01_ordinary_hosts_cannot_forward_to_another_subscriber(lab, tmp_path):
                 timeout=3,
             )
             assert sent.returncode
-        assert drop_packets(state, "ppp_lan_drop") > before[0]
-        assert drop_packets(state, "ipv6_forward_drop") > before[1]
-    assert not any(row.get("dst_ip") in targets for row in trace[point])
+            assert drop_packets(state, counter_name) > before
+    for target in targets:
+        assert any(row.get("dst_ip") == target for row in trace[ingress])
+        assert not any(
+            row.get("dst_ip") == target for point in (egress, nas, host) for row in trace[point]
+        )
+    for family in (4, 6):
+        assert service(bench, source["host"], family)
+
+
+def service(bench, host, family):
+    address = bench.targets[family]
+    endpoint = f"[{address}]" if family == 6 else address
+    key = uuid4().hex
+    result = execute(
+        bench.rows[host],
+        "curl",
+        "--noproxy",
+        "*",
+        f"-{family}",
+        "--max-time",
+        "3",
+        "-gfsS",
+        f"http://{endpoint}:8080/echo/{key}",
+        timeout=4,
+        check=False,
+    )
+    if result.returncode:
+        return None
+    data = json.loads(result.stdout)
+    assert data["id"] == key
+    return data
 
 
 def test_s02_normal_dual_stack_delivery_and_session_evidence(lab, tmp_path):
     bench, _, _ = lab
-
-    def service(family):
-        address = bench.targets[family]
-        endpoint = f"[{address}]" if family == 6 else address
-        key = uuid4().hex
-        result = execute(
-            bench.rows["host-01"],
-            "curl",
-            "--noproxy",
-            "*",
-            f"-{family}",
-            "--max-time",
-            "3",
-            "-gfsS",
-            f"http://{endpoint}:8080/echo/{key}",
-            timeout=4,
-            check=False,
-        )
-        if result.returncode:
-            return None
-        data = json.loads(result.stdout)
-        assert data["id"] == key
-        return data
-
-    assert poll(lambda: service(4), "NAT444 HTTP", 90)["remote_ipv4"] == "198.51.100.10"
-    data = poll(lambda: service(6), "native IPv6 HTTP", 90)
+    host = "host-01"
+    assert (
+        poll(lambda: service(bench, host, 4), "NAT444 HTTP", 90)["remote_ipv4"] == "198.51.100.10"
+    )
+    data = poll(lambda: service(bench, host, 6), "native IPv6 HTTP", 90)
     assert ip_address(data["remote_ipv6"]) in ip_network("2001:db8:1000::/49")
     assert bench.ipv6.status(bench.fixture)["subscribers"]["SUB-001"]["ipv6_firewall"]
     bench.fixture.verify_policy()

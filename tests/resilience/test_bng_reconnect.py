@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from time import monotonic
 
 import pytest
 
@@ -25,7 +26,8 @@ def action(module, command, *extra):
     )
 
 
-def test_s03_s04_reconnect_and_failback():
+@pytest.mark.parametrize("mode", ["planned", "worker-failure"])
+def test_s03_s04_reconnect_and_failback(mode):
     assert os.geteuid() == 0
     path = STATE_ROOT / "full"
     assert not path.exists(), "refusing to modify a preexisting deployment"
@@ -44,10 +46,21 @@ def test_s03_s04_reconnect_and_failback():
             return result["ready"]
 
         poll(prior_forwarding_ready, "original dual-stack sessions", 115)
-        action("automation.resilience", "failover", "--apply")
+        injected = None
+        if mode == "worker-failure":
+            fixture = controller.fixture()
+            assert fixture.started("bng-01")
+            injected = monotonic()
+            fixture.stop("bng-01", fault=True)
+        action("automation.resilience", "failover", "--apply", "--mode", mode)
         moved = load_record(path)
         assert moved["stage"] == "RECOVERED"
-        assert moved["new"] == "bng-02" and moved["rto_met"]
+        assert moved["new"] == "bng-02" and moved["worst_rto_seconds"] is None
+        if injected is not None:
+            elapsed = moved["verified_at"] - injected
+            assert 0 <= elapsed <= 60, f"controlled worker-loss RTO {elapsed:.3f}s"
+        else:
+            assert moved["switchover"]["met"]
         assert set(moved["completed"]) == {"SUB-001", "SUB-002", "SUB-003"}
         assert all(item["external"] == "198.51.100.11" for item in moved["completed"].values())
         assert not controller.fixture().started("bng-01")
@@ -55,7 +68,7 @@ def test_s03_s04_reconnect_and_failback():
         returned = load_record(path)
         assert returned["stage"] == "RECOVERED" and returned["new"] == "bng-01"
         assert returned["previous_operation"] == moved["operation"]
-        assert returned["rto_met"]
+        assert returned["switchover"]["met"]
         assert all(item["external"] == "198.51.100.10" for item in returned["completed"].values())
         current = controller.fixture().sessions()
         assert "SUB-006" not in {item["subscriber"] for item in current}

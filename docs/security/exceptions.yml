@@ -1,3 +1,2 @@
-# Each exception requires an exact image ID, package, version and CVE,
-# an independent approver, linked review, controls and an expiry.
+# Nonempty exception lists fail closed until human approval can be independently verified.
 exceptions: []

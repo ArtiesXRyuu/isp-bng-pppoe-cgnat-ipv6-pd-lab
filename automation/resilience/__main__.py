@@ -119,9 +119,12 @@ def main():
     parser.add_argument("action", choices=("failover", "failback", "reconcile", "status"))
     parser.add_argument("--profile", choices=("full",), default="full")
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--mode", choices=("planned", "worker-failure"), default="planned")
     args = parser.parse_args()
     if args.apply and args.action == "status":
         parser.error("status is read-only")
+    if args.mode != "planned" and args.action != "failover":
+        parser.error("worker-failure mode requires failover")
     path = STATE_ROOT / args.profile
     signal.signal(signal.SIGTERM, stop_on_signal)
     try:
@@ -133,6 +136,7 @@ def main():
                         "operation": args.action,
                         "profile": args.profile,
                         "mode": "dry-run",
+                        "recovery_mode": args.mode,
                         "pending": row["stage"] if row else None,
                     }
                 )
@@ -153,7 +157,7 @@ def main():
                     if args.action == "reconcile":
                         require(row and row["stage"] != "RECOVERED", "no pending operation")
                     else:
-                        row = controller.prepare(args.action, row)
+                        row = controller.prepare(args.action, row, mode=args.mode)
                 result = controller.run(row)
         print(json.dumps(result, indent=2))
     except (*CHECK_ERRORS, KeyboardInterrupt) as exc:

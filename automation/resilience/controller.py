@@ -1,6 +1,7 @@
 """Run explicit reconnect operations through the owned deployment lifecycle."""
 
 import json
+import re
 import subprocess
 from ipaddress import ip_address, ip_network
 from time import monotonic, time
@@ -36,6 +37,8 @@ from automation.runtime import LabError, execution_budget
 from automation.subscriber_manager.database import copy_parameters
 from automation.subscriber_manager.dynamic import accounting_stop, live_target, open_record
 
+FINAL_WINDOW = 20
+
 CHECK_ERRORS = (LabError, OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError)
 
 
@@ -56,9 +59,15 @@ class Controller:
         require(
             STAGES.index(stage) == STAGES.index(row["stage"]) + 1, "invalid recovery transition"
         )
-        row.update(stage=stage, failure=None, **fields)
-        row["phases"][stage] = monotonic()
-        save_record(self.path, row)
+        updated = {
+            **row,
+            **fields,
+            "stage": stage,
+            "failure": None,
+            "phases": {**row["phases"], stage: monotonic()},
+        }
+        save_record(self.path, updated)
+        row.update(updated)
 
     def sql(self, row, phase):
         account = row["subjects"]
@@ -84,7 +93,9 @@ class Controller:
             "SQL ownership did not confirm the whole circuit set",
         )
 
-    def witness_sql(self, row, *, enabled):
+    def witness_sql(self, row, *, enabled, fenced=False):
+        epoch = row["fence_epoch"] if fenced else row["epoch"]
+        nas = row["old"] if fenced else row["new"]
         statuses = json.loads(
             self.aaa.db.psql(
                 "SELECT COALESCE(json_agg(row_to_json(o) ORDER BY username), '[]') "
@@ -95,8 +106,8 @@ class Controller:
             [item["username"] for item in statuses] == row["subjects"]
             and all(
                 item["instance"].replace("-", "") == self.info["instance"]
-                and item["epoch"] == row["epoch"]
-                and item["nas_identifier"] == f"isp-{row['new']}"
+                and item["epoch"] == epoch
+                and item["nas_identifier"] == f"isp-{nas}"
                 and item["enabled"] is enabled
                 for item in statuses
             ),
@@ -166,7 +177,84 @@ class Controller:
         require(snapshot, "no active original test circuit")
         return snapshot
 
-    def prepare(self, direction, previous):
+    def failure_snapshot(self, fixture, subjects, old, prior_epoch):
+        # CGN history survives a normal reconciler pass after loss of the worker.
+        # Join its verified generation to the same accounting and durable PD evidence.
+        latest = self.cgn.load_grants()
+        deployment = self.ipv6.cfg()["generation"]
+        require(not latest["pending"], "previous CGN grant history is pending")
+        snapshot = {}
+        for sub in subjects:
+            if self.aaa.db.subscriber_state(sub) != "active":
+                continue
+            candidates = [
+                item
+                for item in latest["history"].values()
+                if item["subscriber"] == sub
+                and item["node"] == old
+                and item.get("verified_through") is not None
+                and 0 <= time() - item["verified_through"] <= 180
+            ]
+            require(candidates, f"{sub}: no recent verified CGN history")
+            nat = max(candidates, key=lambda item: item["mark"])
+            circuit = fixture.book["subscribers"][sub]
+            terminal = fixture.book["bngs"][old]["interfaces"][sub]
+            query = copy_parameters(
+                "prior_session",
+                "scope uuid, deployment uuid, username text, token text, nas text, sid text, "
+                "assigned inet, terminal text, station macaddr, idx integer, device_group bigint, "
+                "witness double precision, epoch uuid",
+                [
+                    (
+                        self.info["instance"],
+                        deployment,
+                        sub,
+                        nat["class"],
+                        f"isp-{old}",
+                        nat["sid"],
+                        nat["inside"],
+                        terminal,
+                        circuit["mac"],
+                        nat["ifindex"],
+                        nat["group"],
+                        nat["verified_through"],
+                        prior_epoch,
+                    )
+                ],
+            )
+            matches = self.aaa.db.psql(
+                query
+                + """
+                SELECT DISTINCT p.prefix FROM prior_session w
+                JOIN radius_admissions a ON (a.token, a.username, a.nas_identifier,
+                    a.session_id, a.terminal, a.station) =
+                    (w.token, w.username, w.nas, w.sid, w.terminal, w.station)
+                JOIN radacct r ON (r.acctuniqueid, r.username, r.nasidentifier, r.acctsessionid)
+                    = (w.token, w.username, w.nas, w.sid)
+                JOIN ipv6_pd_evidence p ON (p.instance, p.deployment, p.class, p.username,
+                    p.nas, p.sid, p.terminal, p.station, p.ifindex, p.device_group) =
+                    (w.scope, w.deployment, w.token, w.username, w.nas, w.sid,
+                     w.terminal, w.station, w.idx, w.device_group)
+                WHERE a.owner_epoch IS NOT DISTINCT FROM w.epoch
+                  AND r.framedipaddress = w.assigned AND r.acctstarttime IS NOT NULL
+                  AND r.acctstarttime <= to_timestamp(w.witness)
+                  AND p.activated_at <= to_timestamp(w.witness) + interval '30 seconds'
+                  AND p.confirmed_until >= to_timestamp(w.witness) - interval '30 seconds';
+            """
+            ).splitlines()
+            require(len(matches) == 1, f"{sub}: missing or ambiguous prior accounting and PD")
+            snapshot[sub] = {
+                "class": nat["class"],
+                "sid": nat["sid"],
+                "address": nat["inside"],
+                "prefix": matches[0],
+                "mark": nat["mark"],
+                "nas": old,
+            }
+        require(snapshot, "no verified prior session evidence")
+        return snapshot
+
+    def prepare(self, direction, previous, *, mode="planned"):
         require(not previous or previous["stage"] == "RECOVERED", "pending recovery exists")
         old, new = (PRIMARY, STANDBY) if direction == "failover" else (STANDBY, PRIMARY)
         if previous:
@@ -181,16 +269,29 @@ class Controller:
             "resilience requires the normal RADIUS fixture",
         )
         subjects = sorted(standby_terminals(fixture.book))
-        require(
-            all(fixture.listeners_ready(bng) for bng in fixture.book["bngs"]),
-            "old and standby discovery differ from the owned plan",
-        )
+        if mode == "worker-failure":
+            require(direction == "failover", "worker-failure recovery is only for BNG-01")
+            worker_witness = self.verify_worker_loss(fixture, old)
+            observed = monotonic()
+            require(fixture.listeners_ready(new), "standby discovery differs from the owned plan")
+        else:
+            observed = None
+            worker_witness = None
+            require(
+                all(fixture.listeners_ready(bng) for bng in fixture.book["bngs"]),
+                "old and standby discovery differ from the owned plan",
+            )
         require(self.aaa.status()["ready"] and self.bgp.status()["ready"], "AAA or BGP is unready")
         self.cgn.configured().verify_routes()
         self.ipv6.cfg()
         self.ipv6.verify_routes()
         self.seed_alternates(fixture, subjects)
-        history = self.snapshot(fixture, subjects)
+        prior_epoch = previous["epoch"] if previous else None
+        history = (
+            self.failure_snapshot(fixture, subjects, old, prior_epoch)
+            if mode == "worker-failure"
+            else self.snapshot(fixture, subjects)
+        )
         now = monotonic()
         if previous:
             archive = self.aaa.storage / "resilience-history"
@@ -199,7 +300,11 @@ class Controller:
         return save_record(
             self.path,
             {
+                "version": 2,
                 "identity": identity(self.path),
+                "mode": mode,
+                "failure_observed": observed,
+                "worker_witness": worker_witness,
                 "stage": STAGES[0],
                 "operation": str(uuid4()),
                 "old": old,
@@ -252,6 +357,16 @@ class Controller:
             return set()
         return listen_interfaces(fixture.cmd(node, "pppoe", "interface", "show"))
 
+    def verify_worker_loss(self, fixture, node):
+        # The controller is constructed only after owned namespace identity checks.
+        require(not fixture.started(node), "previous Accel-PPP worker is still supervised")
+        fixture.exec(node, "flock", "-n", f"{RUN_DIR}/process.lock", "true", timeout=3)
+        record = fixture.exec(node, HELPER, "last-bng-terminated", timeout=3).stdout.strip()
+        require(re.fullmatch(r"[1-9][0-9]* [1-9][0-9]*", record), "missing prior worker identity")
+        require(not self.discovered(fixture, node), "previous NAS still has listeners")
+        require(not fixture.started(node), "previous worker restarted during failure inspection")
+        return record
+
     def verify_fence(self, row, fixture):
         old = row["old"]
         keep = fixture.book["bngs"][old]["interfaces"]
@@ -269,10 +384,16 @@ class Controller:
 
     def fence(self, row):
         with lab_lock(wait=8), execution_budget(14):
-            if row["failure_start"] is None:
+            if row.get("mode") == "worker-failure":
+                require(
+                    self.verify_worker_loss(self.fixture(), row["old"]) == row["worker_witness"],
+                    "previous worker identity changed after failure observation",
+                )
+            if row["failure_start"] is None and row.get("mode") != "worker-failure":
                 row["failure_start"] = monotonic()
                 save_record(self.path, row)
             self.sql(row, "fence")
+            self.witness_sql(row, enabled=False, fenced=True)
             fixture = self.fixture()
             old = row["old"]
             active = fixture.book["bngs"][old]["interfaces"]
@@ -298,6 +419,9 @@ class Controller:
             self.advance(row, "PRIMARY_FENCED")
 
     def retire(self, row):
+        with lab_lock(wait=8), execution_budget(12):
+            self.witness_sql(row, enabled=False, fenced=True)
+            self.verify_fence(row, self.fixture())
         for sub in row["subjects"]:
             with lab_lock(wait=8), execution_budget(19):
                 self.cgn.revoke_subscriber(sub)
@@ -354,6 +478,7 @@ class Controller:
         with lab_lock(wait=8), execution_budget(14):
             self.witness_sql(row, enabled=False)
             fixture = self.fixture()
+            self.verify_fence(row, fixture)
             node = row["new"]
             wanted = dict(fixture.book["bngs"][node]["interfaces"])
             for sub in row["subjects"]:
@@ -393,6 +518,7 @@ class Controller:
         for sub in row["old_sessions"]:
             with lab_lock(wait=8), execution_budget(10):
                 fixture = self.fixture()
+                self.witness_sql(row, enabled=True)
                 if self.aaa.db.subscriber_state(sub) == "active":
                     cpe = fixture.book["subscribers"][sub]["cpe"]
                     if not fixture.started(cpe):
@@ -422,6 +548,36 @@ class Controller:
         if data["id"] != token:
             raise LabError("HTTP correlation token mismatch")
         return data
+
+    def verify_subscriber(self, fixture, sub, target, delegation):
+        require(open_record(self.aaa, target) == target["class"], "new accounting missing")
+        require(
+            self.ipv6.installed(delegation, delegation["prefix"]),
+            "live delegated-prefix route is missing",
+        )
+        circuit = fixture.book["subscribers"][sub]
+        require(
+            self.ipv6.has_address(circuit["cpe"], circuit["lan"], delegation["gateway"]),
+            "CPE no longer has the delegated prefix",
+        )
+        deadline = self.ipv6.verify_lease(delegation)
+        require(deadline > monotonic(), "kernel IPv6 grant expired")
+        qos = inspect(fixture, sub, self.info["instance"], target)
+        require(
+            qos["state"] == "ready"
+            and qos["ifindex"] == delegation["ifindex"]
+            and qos["group"] == delegation["group"],
+            "live PPP or QoS generation changed",
+        )
+        return {
+            "ifindex": qos["ifindex"],
+            "group": qos["group"],
+            "interface": qos["interface"],
+            "profile": qos["profile"],
+            "down": qos["download_kbps"],
+            "up": qos["upload_kbps"],
+            "tc": qos["tc"]["identity"],
+        }, deadline
 
     def evidence(self, row, sub):
         timing = row.setdefault("subscriber_phases", {}).setdefault(sub, {})
@@ -455,13 +611,12 @@ class Controller:
                     and pd["grant_until"] > monotonic(),
                     "IPv6 grant missing",
                 )
-                self.ipv6.verify_lease(pd)
+                live_proof, _ = self.verify_subscriber(fixture, sub, target, pd)
                 timing.setdefault("pd_observed", monotonic())
-                qos = inspect(fixture, sub, self.info["instance"], target)
-                require(qos["state"] == "ready", "new QoS evidence missing")
                 mapping = self.cgn.mapping.forward(target["address"], "tcp")
                 require(mapping.bng == row["new"], "unexpected deterministic NAT owner")
                 host = fixture.book["subscribers"][sub]["host"]
+            service_started = monotonic()
             ipv4 = self.http(host, 4, self.cgn.plan["simulation"])
             ipv6 = self.http(host, 6, self.ipv6.plan["simulation"])
             if ipv4.get("remote_ipv4") != mapping.external_ipv4 or not ipv6:
@@ -474,14 +629,14 @@ class Controller:
             now = monotonic()
             timing["http_verified"] = now
             return {
-                "observed": now,
+                "observed": service_started,
                 "session": target["sid"],
                 "class": target["class"],
                 "address": target["address"],
                 "prefix": pd["prefix"],
                 "external": ipv4["remote_ipv4"],
                 "host": host,
-                "rto": rto(row["failure_start"], now),
+                "generation": live_proof,
             }
         except CHECK_ERRORS:
             return None
@@ -503,13 +658,14 @@ class Controller:
                 return False
             grants = cgnat["current"]
             now = monotonic()
-            stale = []
+            stale, deadlines = [], []
             for sub, evidence in row["completed"].items():
                 session = active.get(sub, {})
                 delegation = pd["rows"].get(sub, {})
                 grant = grants.get(evidence["address"], {})
                 if (
-                    session.get("bng") != row["new"]
+                    not 0 <= now - evidence.get("observed", -FINAL_WINDOW) <= FINAL_WINDOW
+                    or session.get("bng") != row["new"]
                     or session.get("session_identity") != evidence["session"]
                     or session.get("local") != evidence["address"]
                     or delegation.get("prefix") != evidence["prefix"]
@@ -519,6 +675,28 @@ class Controller:
                     or not grant.get("enabled")
                     or grant.get("lease_mono", 0) <= now
                 ):
+                    stale.append(sub)
+                    continue
+                try:
+                    target = live_target(fixture, sub)
+                    require(
+                        target
+                        and (target["node"], target["sid"], target["address"], target["class"])
+                        == (
+                            row["new"],
+                            evidence["session"],
+                            evidence["address"],
+                            evidence["class"],
+                        ),
+                        "live recovery session changed",
+                    )
+                    proof, expires = self.verify_subscriber(fixture, sub, target, delegation)
+                    require(
+                        proof == evidence.get("generation"),
+                        "PPP generation or QoS changed since service probe",
+                    )
+                    deadlines.extend((expires, grant["lease_mono"], delegation["grant_until"]))
+                except CHECK_ERRORS:
                     stale.append(sub)
             if stale:
                 for sub in stale:
@@ -531,12 +709,27 @@ class Controller:
                 "SUB-006" not in active and self.aaa.db.subscriber_state("SUB-006") == "suspended",
                 "suspended subscriber must remain disabled",
             )
-            self.advance(
-                row,
-                "RECOVERED",
-                worst_rto_seconds=max(item["rto"]["seconds"] for item in row["completed"].values()),
-                rto_met=all(item["rto"]["met"] for item in row["completed"].values()),
-            )
+            completed = monotonic()
+            if min(deadlines) <= completed or any(
+                completed - item["observed"] > FINAL_WINDOW for item in row["completed"].values()
+            ):
+                row["completed"].clear()
+                save_record(self.path, row)
+                return False
+            if row.get("mode") == "worker-failure":
+                timing = {
+                    "worst_rto_seconds": None,
+                    "rto_met": None,
+                    "observed_recovery_seconds": round(completed - row["failure_observed"], 3),
+                }
+            else:
+                # Published journals without a mode predate worker-loss recovery.
+                timing = {
+                    "worst_rto_seconds": None,
+                    "rto_met": None,
+                    "switchover": rto(row["failure_start"], completed),
+                }
+            self.advance(row, "RECOVERED", verified_at=completed, **timing)
             return True
 
     def verify(self, row):
