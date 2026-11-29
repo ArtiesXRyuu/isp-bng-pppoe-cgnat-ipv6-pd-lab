@@ -29,6 +29,13 @@ case "${1:-}" in
     /usr/local/lib/isp-pppoe/session-hook cleanup
     rm -f "$root/cleanup-failed"
     exit ;;
+  last-bng-terminated)
+    [ -f "$root/bng-last" ] || exit 1
+    read -r pid start < "$root/bng-last"
+    case "$pid:$start" in *[!0-9:]*|:*|*:) exit 1 ;; esac
+    [ "$(stamp "$pid")" != "$start" ] || exit 1
+    printf '%s %s\n' "$pid" "$start"
+    exit ;;
   status)
     owned_child || exit 1
     printf '%s\n' "$pid"
@@ -62,6 +69,10 @@ pid=$!
 child_stamp=$(stamp "$pid") || child_stamp=
 printf '%s %s %s %s\n' "$pid" "$child_stamp" "$$" "$(stamp "$$")" > "$root/child.new"
 mv "$root/child.new" "$root/child"
+if [ "$mode" = bng ] && owned_child; then
+  printf '%s %s\n' "$pid" "$child_stamp" > "$root/bng-last.new"
+  mv "$root/bng-last.new" "$root/bng-last"
+fi
 trap 'if owned_child; then kill -TERM "$pid" 2>/dev/null || :; fi' TERM INT HUP
 result=0
 wait "$pid" || result=$?

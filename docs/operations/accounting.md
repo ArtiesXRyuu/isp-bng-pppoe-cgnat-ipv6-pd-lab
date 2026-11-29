@@ -89,3 +89,13 @@ Interim-Update packet once the session has an `ipv6_dp` allocation.
 Accounting-Start can precede DHCPv6. This source behavior does not establish
 that the lab received an attribute. The controller writes its own labeled
 evidence and correlates it with the exact NAS, Class, session, circuit and MAC.
+
+## Reconnect ownership
+
+Migration 007 records a transactional epoch per moved circuit. A new
+admission snapshots that epoch. The accounting acceptance path refuses
+Start and Interim-Update for retired ownership. A valid Accounting-Stop
+for the original Class can still close its original historical row.
+Controller-observed termination is separate evidence and keeps attribution
+incomplete where the actual Stop is missing. It does not synthesize an
+accounting timestamp.

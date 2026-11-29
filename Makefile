@@ -236,3 +236,46 @@ integration-bgp:
 performance-qos:
 	@[ "$(APPLY)" = 1 ] || { echo 'Requires APPLY=1 and an owned Stage 08 lab' >&2; exit 2; }
 	ISP_QOS_PROFILE="$(PROFILE)" ISP_QOS_CAPACITY="$(CAPACITY_FIXTURE)" $(PYTHON) -m pytest -q tests/performance/test_qos.py
+
+.PHONY: security-config check-security check-session-policy check-resilience check-supply-chain
+.PHONY: security-status resilience-status failover failback reconcile-sessions
+.PHONY: integration-security integration-resilience security-scan
+
+RESILIENCE_PROFILE ?= $(if $(filter command line environment,$(origin PROFILE)),$(PROFILE),full)
+
+security-config:
+	$(PYTHON) -m automation.session_policy --profile "$(PROFILE)"
+
+check-security:
+	$(PYTHON) -m automation.session_policy --check
+
+check-session-policy:
+	$(PYTHON) -m pytest -q tests/unit/test_session_policy.py
+
+check-resilience:
+	$(PYTHON) -m pytest -q tests/unit/test_resilience.py
+
+check-supply-chain:
+	$(PYTHON) -m automation.security_gate check
+	$(PYTHON) -m pytest -q tests/unit/test_security_gate.py
+
+security-status:
+	$(PYTHON) -m automation.session_policy --profile "$(PROFILE)" --status
+
+resilience-status:
+	$(PYTHON) -m automation.resilience status --profile "$(RESILIENCE_PROFILE)"
+
+failover failback reconcile-sessions:
+	PYTHON="$(PYTHON)" scripts/$@.sh --profile "$(RESILIENCE_PROFILE)" $(if $(filter 1,$(APPLY)),--apply)
+
+integration-security:
+	@[ "$(APPLY)" = 1 ] || { echo 'Security integration requires APPLY=1'; exit 2; }
+	ISP_STAGE09_SECURITY="$(PROFILE)" $(PYTHON) -m pytest tests/security
+
+integration-resilience:
+	@[ "$(APPLY)" = 1 ] && [ "$(RESILIENCE_PROFILE)" = full ] || { echo 'Resilience integration requires PROFILE=full APPLY=1'; exit 2; }
+	ISP_STAGE09_RESILIENCE=full $(PYTHON) -m pytest tests/resilience
+
+security-scan:
+	$(PYTHON) -m automation.lifecycle build --scan
+	$(PYTHON) -m automation.security_gate release

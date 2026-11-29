@@ -62,3 +62,12 @@ The system makes changes only inside owned containers.
 also probes DNS over UDP and TCP from the HOST and native reachability.
 The combined healthcheck reports the two families separately. The
 [accounting runbook](accounting.md) describes UTC prefix attribution.
+
+## BNG ownership transfer
+
+The full profile preinstalls empty timed sets for approved circuits on both
+BNGs. The current Class and PPP generation can open only the owned branch.
+Recovery closes the old gates, stops RA and the PD client, and retires
+the old prefix evidence. Prefix-specific conntrack cleanup stays local
+to the retired generation. The pinned Accel-PPP DHCPv6 Release limitation
+still applies. A host retaining an old address does not retain authorization.

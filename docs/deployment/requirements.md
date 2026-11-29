@@ -102,3 +102,9 @@ for the existing lifecycle. Enable the package-requested Zebra capability
 only on the two owned BGP routers using the Stage 08 deployment option.
 The benchmark also requires cgroup v2 CPU evidence. Debian FRR 10.3 and
 iperf3 3.18 are reference checks separate from the unresolved Ubuntu pins.
+
+Stage 09 security acceptance requires actual owned-container inspect and
+namespace capability evidence, plus pinned image, scanner and SBOM evidence.
+The failover fixture requires the full dual-stack profile with working
+PPP, nftables, conntrack, tc, FRR, systemd timers, AAA and database.
+See [privilege inventory](../security/privilege-inventory.md).

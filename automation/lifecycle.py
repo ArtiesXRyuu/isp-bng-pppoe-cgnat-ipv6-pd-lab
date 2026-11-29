@@ -244,6 +244,12 @@ def remove_instance(path, plan, instance, clab_started):
     require(not owned_containers(plan, instance), "owned containers remain after cleanup")
     if net:
         docker("network", "rm", net["Id"])
+    if (path / "resilience.json").is_file():
+        from automation.aaa import database_storage
+        from automation.nat_events import atomic_json
+
+        archive = database_storage(plan["profile"], instance) / "resilience-final.json"
+        atomic_json(archive, json.loads((path / "resilience.json").read_text()))
     shutil.rmtree(path)
 
 
@@ -329,15 +335,22 @@ def verify_exec_capability(row):
     )
 
 
-def configure(plan, rows):
+def configure(plan, rows, path=None, instance=None):
     from automation.aaa import firewall_rules as aaa_firewall
+    from automation.nat_events import atomic_json
+    from automation.session_policy import REDIRECTS, read_signature, render
 
     wait_for_links(plan, rows)
+    installed = {}
     for name, row in rows.items():
         verify_exec_capability(row)
         for family in ("-4", "-6"):
             execute(row, "ip", family, "route", "flush", "default", "dev", MANAGEMENT_DEVICE)
         execute(row, "nft", "-f", "-", input_text=firewall_rules(plan) + aaa_firewall(plan, name))
+        if path is not None:
+            namespace_run(row, "sysctl", "-w", *(f"{setting}=0" for setting in REDIRECTS))
+            execute(row, "nft", "-f", "-", input_text=render(plan, name))
+            installed[name] = read_signature(execute, row)
     for link in plan["links"]:
         for end in link["endpoints"]:
             row, interface = rows[end["node"].lower()], end["interface"]
@@ -348,6 +361,8 @@ def configure(plan, rows):
                 if ip_interface(value).version == 6:
                     arguments.append("nodad")
                 execute(row, *arguments)
+    if path is not None:
+        atomic_json(path / "security.json", {"instance": instance, "nodes": installed})
 
 
 def verify_container(row, node, image_ids, plan):
@@ -580,13 +595,28 @@ def healthcheck(path, plan, info):
                     ping(row, end["interface"], address).returncode == 0,
                     f"{link['id']}: directly connected ping to {address} failed",
                 )
-    name, first = next(iter(rows.items()))
+    stage09 = (path / "security.json").is_file()
+    name = "aaa-01" if stage09 else next(iter(rows))
     for peer in plan["nodes"].values():
-        if peer["id"].lower() != name:
-            require(
-                ping(first, MANAGEMENT_DEVICE, peer["management_ip"]).returncode == 0,
-                f"management ping to {peer['id']} failed",
-            )
+        if peer["id"].lower() == name or stage09 and peer["role"] in {"host", "cpe"}:
+            continue
+        require(
+            ping(rows[name], MANAGEMENT_DEVICE, peer["management_ip"]).returncode == 0,
+            f"management ping to {peer['id']} failed",
+        )
+    if stage09:
+        from automation.session_policy import security_status
+
+        security_status(path, plan, info, rows, execute, verify_container)
+        print("Stage 09 installed management policy and container privilege evidence verified")
+    if (path / "resilience.json").is_file():
+        from automation.resilience import load_record
+
+        record = load_record(path)
+        print(
+            "Stage 09 ownership:",
+            json.dumps({key: record[key] for key in ("stage", "subjects", "old", "new", "opened")}),
+        )
     print(f"{plan['profile']} topology PASS: {len(rows)} nodes, {len(plan['links'])} links")
     if (path / "access-stage03").exists():
         validate_access_state(path, plan, info)
@@ -884,7 +914,7 @@ def deploy(path, plan, inventory):
         require(rows.keys() == plan["nodes"].keys(), "partial deployment")
         for name, row in rows.items():
             verify_container(row, plan["nodes"][name], image_ids, plan)
-        configure(plan, rows)
+        configure(plan, rows, path, instance)
         apply_access(path, plan, info)
         healthcheck(path, plan, info)
         print(f"Deployed {plan['profile']} instance {instance}")
@@ -1088,7 +1118,9 @@ def main():
         elif args.action == "build":
             build(args.scan)
         elif args.action == "release-gate":
-            gate(load_lock(), "release")
+            from automation.security_gate import release
+
+            release()
         else:
             inventory = load_inventory(DEFAULT_INVENTORY)
             plan = make_plan(args.profile, inventory)
@@ -1143,6 +1175,13 @@ def main():
                     explicit_destroy(path, plan, args.instance)
                 else:
                     saved_plan, info = load_state(path, args.profile)
+                    if args.action in mutations and (path / "resilience.json").exists():
+                        from automation.resilience import load_record
+
+                        require(
+                            load_record(path)["stage"] == "RECOVERED",
+                            "resilience recovery is pending",
+                        )
                     if args.action in {"configure-bgp", "bgp-status", "qos-status"}:
                         handle_stage08(path, saved_plan, info, args)
                     elif args.action in {"configure-ipv6", "ipv6-status", "pd-status", "pd-lookup"}:

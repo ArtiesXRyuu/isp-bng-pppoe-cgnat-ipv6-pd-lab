@@ -375,3 +375,125 @@ security evidence, an isolated rootful runtime with PPP, namespaces,
 netfilter, tc and systemd, and live R01–R05 acceptance. The current evidence
 does not establish full-profile timer performance or subscriber-path
 capacity. The MPLS ADR remains a future design.
+
+## Stage 09 implementation progress
+
+Verified PR #10 merge `d0b053e` and branched `feature/security-resilience` from
+that revision. The runtime gates from Stage 08 continue to apply. Migration 007
+introduces runtime NAS ownership, transactional circuit fencing and epoch-bound
+admission without changing the historical migrations or inventory. Code
+integration and userspace verification are in progress.
+
+### Stage 09 resume audit
+
+The interruption left an unstaged implementation on the expected branch,
+with no Stage 09 commit or remote branch. The existing SQL migration,
+management policy, controller, release gate, CLI, and two unit-test files
+were preserved. The first checkable gaps were an incomplete session test
+import, missing supply-chain and privilege tests, missing userspace
+ownership coverage, runtime fixtures, and runbooks. PR lookup returned 403.
+
+| Original section | Disposition |
+| --- | --- |
+| 1–2 Scope and Git | Completed. Verified PR #10 merge and preserved the assigned branch and previous contracts. |
+| 3 Threat model | Completed. Per-threat prerequisites, controls, evidence and risks, trust boundaries and plane diagram. |
+| 4 Data plane | Existing generation-bound firewall reused. Added active NAS enforcement and preinstalled empty standby IPv6 sets. Live S01/S02 blocked. |
+| 5 Service plane | Completed for the management allow-list, IPv4 PPP local filtering, counters and NAS rate limits. Live checks blocked. |
+| 6 Privilege and credentials | Inspection implemented for actual capability masks, security profiles, devices, mounts, namespaces, resources and redirects. Residual Docker default capabilities and rootful runtime remain. |
+| 7–8 Ownership and SQL | Implemented per-circuit full-mode transfer, fenced single owner, revision/epoch checks, and authenticated NAS source/station checks. |
+| 9 State machine | Implemented bounded lock use, private durable recovery, inspected discovery, and explicit failover/failback. A lost or replaced namespace blocks transfer. |
+| 10–11 Recovery | Reused scoped NAT/PD cleanup and accounting, and added correlated dual-stack evidence and monotonic timings. S03/S04 and measured RTO blocked. |
+| 12 Supply chain | Implemented release provenance, Trivy/CycloneDX correlation, exception checks and pinned dependency review. Actual image evidence blocked. |
+| 13 Lifecycle | Existing timers and locks retained. Conflicting provisioning and benchmark operations are blocked during pending recovery. |
+| 14 Acceptance | S01–S05 blocked. Opt-in fixtures cover a subset of live acceptance; full wire-level fault and isolation evidence remains pending. |
+| 15 Tests | Static and userspace coverage expanded for ownership, active NAS, isolation policy, interruptions, privilege and release gates. |
+| 16 CI and CLI | Implemented security targets and read-only workflow. Hosted deployment remains explicit. |
+| 17 Docs | Completed architecture/security docs and operator recovery and failback runbooks. |
+| 18 Delivery | Mandatory local checks passed. The requested feature branch is the Git handoff target. PR creation depends on API access. |
+
+Final local evidence includes 463 passing unit tests (439 previous and 24
+new), seven PostgreSQL tests including concurrent ownership and admission,
+five signed FreeRADIUS tests, one pinned Accel-PPP test, four FRR 10.3
+configuration checks and eight iperf3 3.18 loopback checks. Both security
+profiles render. The inventory, both IPv4 mappings, and migrations 001–006
+were compared byte for byte or by canonical digest as appropriate.
+
+All S01–S05 cases remain BLOCKED. Five new opt-in cases were collected and
+skipped. The managed preflight returned 2 through Make. Reference nftables
+dry-runs returned 1 because netlink access is denied. The snapshot resolver
+returned 1 after HTTP 403 from all three signed-suite requests. The image
+scan Make target returned 2 at the build dependency gate. Trivy 0.76.2
+archive and version verified. Image builds, image scans and SBOM generation
+were not executed. Physical failover, actual RTO and minimum privileges
+are unverified. Stage 10 depends on signed images and runtime S01–S05.
+
+### Stage 09 closure continuation
+
+The second continuation started with commit `2f56e50` on the clean local
+and remote feature branch. It verified the original implementation and found
+that the migration 007 transfer predicate compared a return destination with
+its own home address, rejecting failback. Migration 008 retains the published
+schema history, checks the destination against the outgoing NAS, and requires
+the fence and transfer to belong to the same operation, epoch and circuit set.
+
+The controller now checks the retired NAS again before transfer and before
+opening admission. Loss of the supervisor marker requires independent CLI
+listener and process absence checks. Completion discards obsolete session or
+lease evidence, checks the installed CGN grants, and measures the current
+generation before advancing. SQL upgrade, RADIUS ownership, and controller
+regressions cover these paths.
+
+Closure verification passed 470 unit tests, preserving all 439 Stage 01–08
+cases and all 24 cases from the initial Stage 09 commit. Eight PostgreSQL,
+five FreeRADIUS and one Accel-PPP userspace tests passed. The signed RADIUS
+suite exercised admission on BNG-02 and return to BNG-01. An initial run
+intermittently missed a smoke readiness response. The fixture now matches the
+runtime radclient timeout, and the full rerun passed. Four FRR and eight
+iperf3 reference checks also passed, along with all mandatory static checks
+and both security renders.
+
+Five opt-in cases were collected and skipped. Live S01–S05 and observed
+RTO remain blocked. Preflight and the image-scan Make target exited 2.
+The signed Snapshot resolver and nftables dry-run exited 1 with the same
+proxy and kernel restrictions. Image builds, scans and SBOM generation did
+not run. GitHub's GraphQL PR lookup still returns HTTP 403.
+
+### Stage 09 final ownership and release hardening
+
+Draft PR #11 and its initial head `3e2c761` were verified through Git.
+Migration 009 checks current owners and the complete cohort before replay,
+reserves epochs across operations, and keeps ambiguous admission reservations
+closed. The PostgreSQL replay/concurrency test passed, and signed FreeRADIUS
+verified retirement and a genuine prior Accounting-Stop.
+
+The controller now distinguishes an explicit planned switchover from
+unexpected loss of a verified BNG worker within an intact owned namespace.
+It correlates prior state using existing CGN, accounting and PD evidence.
+Final confirmation requires current PPP, accounting, both installed grants,
+delegated route and CPE state, tc identity and recent HTTP for every circuit.
+The S01 fixture targets a distinct live IPCP address and uses both LAN and
+downstream captures. The management fixture exercises the exact allowed
+PostgreSQL path as its positive control.
+
+Release now rejects every nonempty exception list, incomplete or stale scan
+evidence, mismatched package inventories and incomplete local provenance.
+The pinned Trivy converter produced a matching CycloneDX package inventory
+from synthetic data. The GitHub API returned 403 for Dependency Graph and
+PR reads. Static dependency pin/hash review is a separate fallback. Live
+failure recovery, image builds, vulnerability scans and image-specific SBOMs
+remain blocked by the existing runtime and signed-input gates.
+
+Final verification passed all 509 unit tests, including the previous 470 and
+39 new cases. Nine PostgreSQL, five FreeRADIUS, one Accel-PPP, four FRR and
+eight iperf3 reference cases passed. One full FreeRADIUS run missed a
+standby accounting response. The isolated case passed and the complete suite
+passed after extending the fixture's bounded receive timeout. Both security
+renders, all requested static checks, exact dependency pin/hash validation,
+and both historical mapping digests passed. Migrations 001–008 remain
+byte-identical.
+
+Six opt-in runtime cases were collected and skipped. S01–S05 remain BLOCKED.
+Preflight and image scan Make targets exited 2. The snapshot resolver, release
+gate and nftables dry-run exited 1. Image builds, vulnerability scans,
+image-specific SBOMs and live RTO measurements did not run. Stage 10 remains
+dependent on the existing signed-input, runtime and acceptance gates.

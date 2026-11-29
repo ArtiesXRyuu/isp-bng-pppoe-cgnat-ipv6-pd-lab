@@ -595,10 +595,12 @@ class IPv6PD:
 
     def gate(self, row, remaining=0):
         circuit = self.book["subscribers"][row["subscriber"]]
-        cpe, bng, key = circuit["cpe"], circuit["home"], lease_key(row["subscriber"])
+        cpe, key = circuit["cpe"], lease_key(row["subscriber"])
+        providers = (row["node"],) if "node" in row else tuple(self.book["bngs"])
         if remaining:
             remaining = min(remaining, grant_seconds(row["valid_until"], monotonic()))
             require(remaining > 0, "delegation too close to expiry")
+            (bng,) = providers
             self.nft(bng, ruleset(row["prefix"], (row["ifindex"], row["group"]), remaining, key))
             remaining = min(remaining, grant_seconds(row["valid_until"], monotonic()))
             require(remaining > 0, "delegation expired between provider and CPE admission")
@@ -619,7 +621,7 @@ class IPv6PD:
         else:
             # Scope both sides even if either transaction encounters a failure.
             errors = []
-            for node, lease in ((cpe, "lan"), (bng, key)):
+            for node, lease in ((cpe, "lan"), *((bng, key) for bng in providers)):
                 try:
                     self.nft(node, ruleset(key=lease))
                 except ERRORS as exc:

@@ -1,0 +1,39 @@
+name: Stage 09 security
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  policy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --require-hashes -r requirements-dev.txt
+      - run: make check-security check-session-policy check-resilience check-supply-chain PYTHON=python
+      - name: Static dependency pin and hash review
+        run: |
+          python -m automation.security_gate dependency-fallback
+          python -m pip check
+      - name: Report native dependency review capability
+        if: github.event_name == 'pull_request' && vars.ENABLE_NATIVE_DEPENDENCY_REVIEW != 'true'
+        run: echo "GitHub-native dependency review is BLOCKED pending private repository feature verification." >> "$GITHUB_STEP_SUMMARY"
+
+  dependency-review:
+    if: github.event_name == 'pull_request' && vars.ENABLE_NATIVE_DEPENDENCY_REVIEW == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/dependency-review-action@05fe4576374b728f0c523d6a13d64c25081e0803 # v4.8.3
+        with:
+          fail-on-severity: high

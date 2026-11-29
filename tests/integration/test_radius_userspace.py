@@ -20,19 +20,21 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path):
+@pytest.mark.parametrize("profile", ["smoke", "full"])
+def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path, profile):
     with pg_cluster(tcp=True) as pg:
         sql = pg.sql
         inventory = load_inventory()
-        plan = aaa_plan("smoke", inventory)
+        plan = aaa_plan(profile, inventory)
         sql(migration_sql(migrations()), role="isp_owner")
         sql(seed_sql(plan), role="isp_owner")
         sql("UPDATE nas_circuits SET nas_address='127.0.0.25' WHERE nas_identifier='isp-bng-01';")
+        sql("UPDATE nas_circuits SET nas_address='127.0.0.26' WHERE nas_identifier='isp-bng-02';")
 
         conf = tmp_path / "radius"
         conf.mkdir(mode=0o700)
         key, bad_key = conf / "nas.key", conf / "wrong.key"
-        nas_key = private_key()
+        nas_key, standby_key = private_key(), private_key()
         with (
             socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as auth_listener,
             socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as acct_listener,
@@ -42,16 +44,17 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path):
             auth_port = auth_listener.getsockname()[1]
             acct_port = acct_listener.getsockname()[1]
         files = render(
-            "smoke",
+            profile,
             inventory,
             directory=str(conf),
-            secrets={"sql": pg.radius_key, "bng-01": nas_key},
+            secrets={"sql": pg.radius_key, "bng-01": nas_key, "bng-02": standby_key},
         )
         for name, content in files.items():
             if name == "pg_hba.conf":
                 continue
             for source, destination in (
                 ("10.255.0.25", "127.0.0.25"),
+                ("10.255.0.26", "127.0.0.26"),
                 ("10.255.0.30", "127.0.0.1"),
                 ("10.255.0.31", "127.0.0.1"),
                 ("port = 5432", f"port = {pg.port}"),
@@ -63,7 +66,8 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path):
                 content = content.replace("libdir = /usr/lib/freeradius", f"libdir = {libdir}")
             (conf / name).write_text(content)
             (conf / name).chmod(0o600)
-        for path, value in ((key, nas_key), (bad_key, private_key())):
+        secondary_key = conf / "standby.key"
+        for path, value in ((key, nas_key), (bad_key, private_key()), (secondary_key, standby_key)):
             path.write_text(value + "\n")
             path.chmod(0o600)
 
@@ -79,6 +83,8 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path):
         def send(fields, *, mode="auth", secret_file=key, target=None):
             port = target or (auth_port if mode == "auth" else acct_port)
             payload = "\n".join(f"{name} = {value}" for name, value in fields.items()) + "\n"
+            # The pinned client uses whole wall seconds for timeouts. Leave
+            # headroom for signed replies during concurrent userspace checks.
             result = subprocess.run(
                 [
                     radclient,
@@ -90,7 +96,7 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path):
                     "-r",
                     "1",
                     "-t",
-                    "1",
+                    "3",
                     f"127.0.0.1:{port}",
                     mode,
                 ],
@@ -214,7 +220,103 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path):
             )
 
             sql("UPDATE subscribers SET status = 'active' WHERE username='SUB-001';")
-            assert "Access-Accept" in send({**auth, "Acct-Session-Id": "a123abce"})[1]
+            home_response = send({**auth, "Acct-Session-Id": "a123abce"})[1]
+            assert "Access-Accept" in home_response
+            if profile == "full":
+                from ipaddress import IPv4Address
+                from uuid import uuid4
+
+                prior_class = re.search(r"Class\s*=\s*0x([0-9a-f]{32})", home_response, re.I)[1]
+                prior_acct = {
+                    **identity,
+                    "Acct-Session-Id": "a123abce",
+                    "Class": f"0x{prior_class}",
+                    "Framed-IP-Address": str(IPv4Address(assigned) + 1),
+                }
+                assert (
+                    "Accounting-Response"
+                    in send({**prior_acct, "Acct-Status-Type": "Start"}, mode="acct")[1]
+                )
+
+                standby = {
+                    "NAS-Identifier": "isp-bng-02",
+                    "NAS-IP-Address": "127.0.0.26",
+                    "Packet-Src-IP-Address": "127.0.0.26",
+                }
+                active_request = {**auth, **standby, "Acct-Session-Id": "b123abcd"}
+                assert "Access-Reject" in send(active_request, secret_file=secondary_key)[1]
+                sql(
+                    "INSERT INTO nas_circuits VALUES "
+                    f"('isp-bng-02','127.0.0.26','{terminal}','{station}',"
+                    "'100.64.0.138','100.64.0.247');"
+                )
+                instance, operation, fence, epoch = (str(uuid4()) for _ in range(4))
+
+                def change(operation, stage, previous, current, nas):
+                    prior = f"'{previous}'" if previous else "NULL"
+                    assert (
+                        sql(
+                            f"SELECT resilience_transition('{instance}','{operation}','{stage}',"
+                            f"{prior},'{current}','{nas}',ARRAY['SUB-001']);"
+                        )
+                        == "1"
+                    )
+
+                change(operation, "fence", None, fence, "isp-bng-01")
+                change(operation, "transfer", fence, epoch, "isp-bng-02")
+                change(operation, "open", epoch, epoch, "isp-bng-02")
+                standby_response = send(active_request, secret_file=secondary_key)[1]
+                assert "Access-Accept" in standby_response
+                standby_class = re.search(r"Class\s*=\s*0x([0-9a-f]{32})", standby_response, re.I)[
+                    1
+                ]
+                standby_acct = {
+                    **identity,
+                    **standby,
+                    "Acct-Session-Id": "b123abcd",
+                    "Class": f"0x{standby_class}",
+                    "Framed-IP-Address": "100.64.0.138",
+                }
+                assert (
+                    "Accounting-Response"
+                    in send(
+                        {**standby_acct, "Acct-Status-Type": "Start"},
+                        mode="acct",
+                        secret_file=secondary_key,
+                    )[1]
+                )
+                expect_silence({**prior_acct, "Acct-Status-Type": "Interim-Update"}, mode="acct")
+                assert (
+                    "Accounting-Response"
+                    in send({**prior_acct, "Acct-Status-Type": "Stop"}, mode="acct")[1]
+                )
+                assert (
+                    sql(
+                        "SELECT acctstoptime IS NULL FROM radacct "
+                        f"WHERE acctuniqueid='{standby_class}';"
+                    )
+                    == "t"
+                )
+                assert "Access-Reject" in send({**auth, "Acct-Session-Id": "a123abd0"})[1]
+                suspended = next(row for row in plan["circuits"] if row[0] == "SUB-006")
+                secret = sql("SELECT value FROM radcheck WHERE username='SUB-006';")
+                request = {
+                    **active_request,
+                    "User-Name": "SUB-006",
+                    "Called-Station-Id": suspended[3],
+                    "Calling-Station-Id": suspended[4],
+                    "CHAP-Password": f'"{secret}"',
+                }
+                assert "Access-Reject" in send(request, secret_file=secondary_key)[1]
+                return_op, return_fence, home_epoch = (str(uuid4()) for _ in range(3))
+                change(return_op, "fence", epoch, return_fence, "isp-bng-02")
+                change(return_op, "transfer", return_fence, home_epoch, "isp-bng-01")
+                home_request = {**auth, "Acct-Session-Id": "a123abd1"}
+                assert "Access-Reject" in send(home_request)[1]
+                change(return_op, "open", home_epoch, home_epoch, "isp-bng-01")
+                assert "Access-Accept" in send(home_request)[1]
+                standby_request = {**active_request, "Acct-Session-Id": "b123abd2"}
+                assert "Access-Reject" in send(standby_request, secret_file=secondary_key)[1]
             pg.stop()
             assert 'Reply-Message = "isp-aaa-ready"' not in send(probe)[1]
             assert "Access-Accept" not in send({**auth, "Acct-Session-Id": "a123abcf"})[1]

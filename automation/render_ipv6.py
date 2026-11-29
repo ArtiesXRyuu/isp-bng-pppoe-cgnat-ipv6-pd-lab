@@ -293,7 +293,9 @@ def render(profile, inventory):
     files = {"ipv6.json": json.dumps(plan["routes"], indent=2) + "\n"}
     for node, bng in book["bngs"].items():
         pool = plan["pools"][node]
-        files[f"{node}.nft"] = bng_policy(plan, node, bng["interfaces"])
+        # All inventory-approved terminals have empty gates on both full-profile
+        # BNGs. Runtime ownership and Class still determine which may open.
+        files[f"{node}.nft"] = bng_policy(plan, node, book["subscribers"])
         files[f"{node}.conf"] = bng_config(bng, ipv6_pool=pool)
     for sub, circuit in book["subscribers"].items():
         files[f"{circuit['cpe']}.nft"] = cpe_policy(plan, circuit)

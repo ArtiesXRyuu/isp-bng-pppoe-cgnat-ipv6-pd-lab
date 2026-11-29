@@ -170,10 +170,14 @@ def open_record(aaa, target):
 
 
 def live_target(fixture, username):
+    from automation.resilience import active_owner
+
     if username not in fixture.book["subscribers"] or not fixture.meta.is_file():
         return None
     circuit = fixture.book["subscribers"][username]
-    node = circuit["home"]
+    if circuit.get("admission_blocked"):
+        return None
+    node = active_owner(circuit)
     columns = (*COLUMNS, "radius-class")
     rows = parse_sessions(fixture.cmd(node, "show", "sessions", ",".join(columns)), columns)
     match = [row for row in rows if row["username"] == username and row["state"] == "active"]

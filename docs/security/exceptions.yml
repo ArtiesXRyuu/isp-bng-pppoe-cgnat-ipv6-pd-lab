@@ -1,0 +1,2 @@
+# Nonempty exception lists fail closed until human approval can be independently verified.
+exceptions: []

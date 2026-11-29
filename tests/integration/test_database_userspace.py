@@ -465,3 +465,235 @@ def test_benchmark_intent_survives_process_loss_and_respects_concurrent_policy(s
     assert (
         sql("SELECT * FROM benchmark_plan_operations;", role="isp_report", allow_failed=True) != 0
     )
+
+
+def test_resilience_concurrent_admission_and_retired_class(sql):
+    from concurrent.futures import ThreadPoolExecutor
+    from uuid import uuid4
+
+    book = aaa_plan("full", load_inventory())
+    sql(migration_sql(migrations()), role="isp_owner")
+    sql(seed_sql(book), role="isp_owner")
+    sub, primary, primary_ip, terminal, station, first, _ = book["circuits"][0]
+    _, secondary, secondary_ip, *_ = book["circuits"][3]
+    sql(
+        "INSERT INTO nas_circuits VALUES "
+        f"('{secondary}','{secondary_ip}','{terminal}','{station}','100.64.0.138','100.64.0.247');",
+        role="isp_owner",
+    )
+    old = f"'{sub}','{primary_ip}','{primary}','{primary_ip}','{terminal}','{station}'"
+    new = f"'{sub}','{secondary_ip}','{secondary}','{secondary_ip}','{terminal}','{station}'"
+
+    def policy(principal):
+        return sql(
+            f"SELECT version || ':' || rate FROM radius_policy({principal});", role="isp_radius"
+        )
+
+    def admit(principal, sid, snapshot):
+        return sql(
+            f"SELECT radius_admit_checked({principal},'{sid}','{snapshot}');", role="isp_radius"
+        )
+
+    allow = policy(old)
+    assert allow and not policy(new)
+    previous = admit(old, "0a", allow).split(":")[0]
+
+    instance, operation, fence, transferred = (str(uuid4()) for _ in range(4))
+
+    def statement(phase, prior, epoch, nas, subjects=f"ARRAY['{sub}']"):
+        previous_epoch = f"'{prior}'" if prior else "NULL"
+        return (
+            f"SELECT resilience_transition('{instance}','{operation}','{phase}',{previous_epoch},"
+            f"'{epoch}','{nas}',{subjects});"
+        )
+
+    assert sql(statement("open", fence, fence, secondary), role="isp_owner", allow_failed=True)
+    assert sql(
+        statement("fence", None, fence, primary, "ARRAY['SUB-001','SUB-999']"),
+        role="isp_owner",
+        allow_failed=True,
+    )
+    assert policy(old) == allow
+    assert sql(statement("fence", None, fence, primary), role="isp_radius", allow_failed=True)
+    with ThreadPoolExecutor(2) as pool:
+        left = pool.submit(sql, statement("fence", None, fence, primary), role="isp_owner")
+        right = pool.submit(sql, statement("fence", None, fence, primary), role="isp_owner")
+        assert left.result() == right.result() == "1"
+    assert not policy(old) and not policy(new)
+    assert not admit(old, "0b", allow)
+    assert sql(statement("transfer", fence, transferred, secondary), role="isp_owner") == "1"
+    assert not policy(new)
+    assert sql(statement("open", transferred, transferred, secondary), role="isp_owner") == "1"
+    assert not policy(old)
+    new_policy = policy(new)
+    assert new_policy and new_policy != allow
+    with ThreadPoolExecutor(3) as pool:
+        requests = [(old, "0c", allow), (new, "0d", new_policy), (new, "0e", new_policy)]
+        results = list(pool.map(lambda args: admit(*args), requests))
+    assert not results[0]
+    assert sum(bool(result) for result in results[1:]) == 1
+    current = next(result.split(":")[0] for result in results if result)
+    assert current != previous
+    assert (
+        sql(
+            f"SELECT radius_account('Start','{previous}','{sub}','{primary_ip}','{primary}',"
+            f"'{terminal}','{station}','0a','{first}',clock_timestamp(),0,0,0,'','ppp0');",
+            role="isp_radius",
+        )
+        == "0"
+    )
+    assert sql("SELECT count(*) FROM radacct;") == "0"
+    assert sql("SELECT count(*) FROM resilience_transitions;") == "3"
+    assert sql("SELECT count(*) FROM radius_admissions WHERE owner_epoch IS NOT NULL;") == "1"
+
+
+def test_resilience_failback_upgrades_published_ownership(sql):
+    from uuid import uuid4
+
+    book = aaa_plan("full", load_inventory())
+    records = migrations()
+    published = [record for record in records if record[0] <= "007_active_nas"]
+    sql(migration_sql(published), role="isp_owner")
+    sql(seed_sql(book), role="isp_owner")
+    sub, home, home_ip, terminal, station, first, last = book["circuits"][0]
+    _, standby, standby_ip, _, _, standby_first, standby_last = book["circuits"][3]
+    sql(
+        "INSERT INTO nas_circuits VALUES "
+        f"('{standby}','{standby_ip}','{terminal}','{station}','{standby_first}','{standby_last}');",
+        role="isp_owner",
+    )
+    scope, outbound, old_fence, away = (str(uuid4()) for _ in range(4))
+
+    def change(operation, phase, prior, epoch, nas, *, fail=False, subjects=f"ARRAY['{sub}']"):
+        previous = f"'{prior}'" if prior else "NULL"
+        return sql(
+            f"SELECT resilience_transition('{scope}','{operation}','{phase}',{previous},"
+            f"'{epoch}','{nas}',{subjects});",
+            role="isp_owner",
+            allow_failed=fail,
+        )
+
+    assert change(outbound, "fence", None, old_fence, home) == "1"
+    assert change(outbound, "transfer", old_fence, away, standby) == "1"
+    assert change(outbound, "open", away, away, standby) == "1"
+    history = sql("SELECT count(*) FROM resilience_transitions;")
+    sql(migration_sql(records), role="isp_owner")
+    assert sql("SELECT count(*) FROM resilience_transitions;") == history == "3"
+    assert sql("SELECT epoch, nas_identifier, enabled FROM resilience_owners;") == (
+        f"{away}|{standby}|t"
+    )
+
+    inbound, fence, returned = (str(uuid4()) for _ in range(3))
+    assert change(inbound, "fence", away, away, standby, fail=True)
+    assert change(inbound, "fence", away, fence, standby) == "1"
+    assert change(inbound, "open", fence, fence, standby, fail=True)
+    assert change(str(uuid4()), "transfer", fence, returned, home, fail=True)
+    assert change(
+        inbound,
+        "transfer",
+        fence,
+        returned,
+        home,
+        fail=True,
+        subjects="ARRAY['SUB-001','SUB-002']",
+    )
+    assert sql("SELECT epoch, nas_identifier, enabled FROM resilience_owners;") == (
+        f"{fence}|{standby}|f"
+    )
+    assert change(inbound, "transfer", fence, returned, home) == "1"
+    assert change(inbound, "transfer", fence, returned, home) == "1"
+
+    def policy(nas, address):
+        principal = f"'{sub}','{address}','{nas}','{address}','{terminal}','{station}'"
+        return sql(
+            f"SELECT pool_first, pool_last FROM radius_policy({principal});", role="isp_radius"
+        )
+
+    assert not policy(home, home_ip) and not policy(standby, standby_ip)
+    assert change(inbound, "open", returned, returned, home) == "1"
+    assert change(inbound, "open", returned, returned, home) == "1"
+    assert policy(home, home_ip) == f"{first}|{last}"
+    assert not policy(standby, standby_ip)
+    assert sql("SELECT count(*) FROM resilience_transitions;") == "6"
+
+
+def test_current_phase_retry_rejects_historical_replays_and_partial_sets(sql):
+    from concurrent.futures import ThreadPoolExecutor
+    from uuid import uuid4
+
+    book = aaa_plan("full", load_inventory())
+    sql(migration_sql(migrations()), role="isp_owner")
+    sql(seed_sql(book), role="isp_owner")
+    first, second = book["circuits"][:2]
+    standby, ip, low, high = book["circuits"][3][1:3] + book["circuits"][3][5:7]
+    for _, _, _, terminal, mac, _, _ in (first, second):
+        sql(
+            "INSERT INTO nas_circuits VALUES "
+            f"('{standby}','{ip}','{terminal}','{mac}','{low}','{high}');",
+            role="isp_owner",
+        )
+
+    home = first[1]
+    scope, operation, f1, e1, other, f2, e2 = (str(uuid4()) for _ in range(7))
+
+    def change(op, phase, previous, epoch, nas, *, fail=False, partial=False):
+        before = f"'{previous}'" if previous else "NULL"
+        accounts = "ARRAY['SUB-001']" if partial else "ARRAY['SUB-001','SUB-002']"
+        return sql(
+            f"SELECT resilience_transition('{scope}','{op}','{phase}',{before},"
+            f"'{epoch}','{nas}',{accounts});",
+            role="isp_owner",
+            allow_failed=fail,
+        )
+
+    _, _, home_ip, terminal, mac, _, _ = first
+    home_principal = f"'SUB-001','{home_ip}','{home}','{home_ip}','{terminal}','{mac}'"
+
+    def policy(principal):
+        return sql(
+            f"SELECT version || ':' || rate FROM radius_policy({principal});", role="isp_radius"
+        )
+
+    def admit(principal, sid, wanted):
+        return sql(
+            f"SELECT radius_admit_checked({principal},'{sid}','{wanted}');", role="isp_radius"
+        )
+
+    assert admit(home_principal, "a0", policy(home_principal))
+    assert change(operation, "fence", None, f1, home) == "2"
+    assert change(operation, "fence", None, f1, home) == "2"
+    assert change(operation, "fence", None, f1, home, fail=True, partial=True)
+    assert change(other, "fence", None, f1, home, fail=True)
+    with ThreadPoolExecutor(3) as executor:
+        left = executor.submit(change, operation, "transfer", f1, e1, standby)
+        same = executor.submit(change, operation, "transfer", f1, e1, standby)
+        rival = executor.submit(change, other, "transfer", f1, e2, standby, fail=True)
+        assert left.result() == same.result() == "2"
+        assert rival.result()
+    assert change(operation, "open", e1, e1, standby, fail=True, partial=True)
+    assert change(operation, "open", e1, e1, standby) == "2"
+    assert change(operation, "open", e1, e1, standby) == "2"
+    assert change(operation, "fence", None, f1, home, fail=True)
+    assert change(operation, "transfer", f1, e1, standby, fail=True)
+
+    principal = f"'SUB-001','{ip}','{standby}','{ip}','{terminal}','{mac}'"
+    wanted = policy(principal)
+    original = admit(principal, "a1", wanted)
+    assert original and admit(principal, "a1", wanted) == original
+    sql(
+        "UPDATE radius_admissions SET accepted_at = now() - interval '90 seconds';",
+        role="isp_owner",
+    )
+    assert not admit(principal, "a1", wanted) and not admit(principal, "a2", wanted)
+    # Reservation age alone did not retire the prior attempt. An explicit
+    # fenced ownership change still allows normal reconnect on the home NAS.
+    assert change(other, "fence", e1, f2, standby) == "2"
+    assert change(other, "transfer", f2, e2, home) == "2"
+    assert change(other, "open", e2, e2, home) == "2"
+    assert change(operation, "open", e1, e1, standby, fail=True)
+    assert change(operation, "transfer", f1, e1, standby, fail=True)
+    returned = policy(home_principal)
+    assert returned and not admit(home_principal, "a0", returned)
+    assert admit(home_principal, "a3", returned)
+    assert sql("SELECT count(*) FROM resilience_transitions;") == "12"
+    assert sql("SELECT DISTINCT nas_identifier FROM resilience_owners WHERE enabled;") == home

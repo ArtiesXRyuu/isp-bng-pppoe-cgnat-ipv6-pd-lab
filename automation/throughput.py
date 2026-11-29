@@ -61,7 +61,7 @@ class Trial:
 
 
 @contextmanager
-def reserve(path, *, recovery=False):
+def reserve(path, *, recovery=False, resilience=False):
     with os.fdopen(
         os.open(path / "stage08.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600), "r+"
     ) as handle:
@@ -71,6 +71,13 @@ def reserve(path, *, recovery=False):
             raise LabError("the owned deployment has an active Stage 08 measurement") from exc
         if not recovery and (path / "stage08-plan.json").exists():
             require(plan_record(path)["state"] == "complete", "benchmark plan recovery is pending")
+        if not resilience:
+            from automation.resilience import load_record
+
+            ownership = load_record(path)
+            require(
+                not ownership or ownership["stage"] == "RECOVERED", "resilience recovery is pending"
+            )
         yield
 
 
@@ -85,7 +92,7 @@ def plan_record(path):
 
 def mutation_available(path):
     if (path / "stage08.lock").exists():
-        with reserve(path):
+        with reserve(path, resilience=True):
             return
 
 
