@@ -584,13 +584,14 @@ The first actual smoke preflight stopped safely with wrapper exit 2 and a
 structured BLOCKED result. Runtime and expanded end-to-end throughput remain
 unverified. Final regression, documentation and Git handoff follow this checkpoint.
 
-The final Stage 11 verification records 589 unit cases (557 retained and 32
+The final Stage 11 verification records 590 unit cases (557 retained and 33
 added) and 30 userspace cases, including actual Prometheus/Grafana and the
 producer-to-HTTP pipeline. Baseline topology, inventory, migration 001–010
 bytes, and both CGNAT hashes were compared with PR #12's merge. Actionlint
 initially rejected the dedicated label and passed after explicit custom-label
 configuration. Validation cleanup now binds the intended UUID and rechecks
-run ownership inside the lifecycle lock.
+run ownership inside the lifecycle lock. Release evaluation reports a recorded
+quality failure as FAIL even when other acceptance evidence is missing.
 
 This managed host blocked smoke/full, security, resilience, performance and
 all four requested scale tiers before deployment. Preflight returned child
