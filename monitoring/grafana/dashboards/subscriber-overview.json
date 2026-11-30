@@ -1,0 +1,225 @@
+{
+  "uid": "lab-subscriber-overview",
+  "title": "Subscriber overview",
+  "schemaVersion": 41,
+  "version": 1,
+  "timezone": "utc",
+  "editable": false,
+  "refresh": "30s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Active PPPoE sessions",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_pppoe_active_sessions) and on (node) isp_lab:source_fresh{source=\"bng\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Expected PPPoE sessions",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_pppoe_expected_sessions) and on (node) isp_lab:source_fresh{source=\"aaa\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "RADIUS outcomes per second",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(rate(isp_lab_auth_results_total[5m])) and on (node) isp_lab:source_fresh{source=\"aaa\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Open accounting sessions",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_accounting_open_sessions) and on (node) isp_lab:source_fresh{source=\"aaa\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Pending admissions",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_accounting_pending_admissions) and on (node) isp_lab:source_fresh{source=\"aaa\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "FreeRADIUS listener",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_radius_ready) and on (node) isp_lab:source_fresh{source=\"radius\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    }
+  ]
+}

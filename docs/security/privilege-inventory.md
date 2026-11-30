@@ -30,3 +30,12 @@ capability dropping, mandatory AppArmor policy, and per-node resource caps
 need target runtime verification. The repo does not claim these settings
 are enabled universally. The shared host kernel and controlled Docker access
 remain high-trust boundaries.
+
+## Stage 10 monitoring privileges
+
+| Component | Runtime authority |
+| --- | --- |
+| Trusted host collector | Existing deployment inspection, fixed read-only Docker exec and namespace reads, aggregate SQL query, sanitized host evidence I/O |
+| DB aggregate query | Local PostgreSQL peer startup and `SET LOCAL ROLE isp_metrics` inside a read-only transaction |
+| Exporter, Prometheus, Grafana | UID/GID 65534, empty capability sets, no supplemental groups, no-new-privileges, NMS-local loopback |
+| NMS runtime storage | Owned 512 MiB tmpfs with nosuid, nodev and noexec; no bind mounts or published services |

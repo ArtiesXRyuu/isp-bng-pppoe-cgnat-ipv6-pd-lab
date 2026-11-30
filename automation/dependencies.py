@@ -29,6 +29,7 @@ IMAGE_PLANS = {
     "router": ("common", "router"),
     "cgnat": ("common", "cgnat"),
     "endpoint": ("common", "endpoint"),
+    "monitoring": ("common", "monitoring"),
 }
 RESOLVED_SECTIONS = ("apt_snapshot", "host_packages", "image_packages")
 

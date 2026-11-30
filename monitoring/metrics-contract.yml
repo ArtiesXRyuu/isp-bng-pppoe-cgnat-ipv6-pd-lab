@@ -1,0 +1,879 @@
+version: 1
+global_series_limit: 4096
+metrics:
+  isp_lab_source_up:
+    type: gauge
+    unit: boolean
+    help: The current source collection succeeded
+    source: Trusted collector
+    method: Validated bounded source envelopes
+    group: source
+    labels:
+    - node
+    - source
+    max_series: 504
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_source_last_success_timestamp_seconds:
+    type: gauge
+    unit: seconds
+    help: Unix time of the last successful observation
+    source: Trusted collector
+    method: Validated bounded source envelopes
+    group: source
+    labels:
+    - node
+    - source
+    max_series: 504
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_source_collection_duration_seconds:
+    type: gauge
+    unit: seconds
+    help: Monotonic duration of the latest collection
+    source: Trusted collector
+    method: Validated bounded source envelopes
+    group: source
+    labels:
+    - node
+    - source
+    max_series: 504
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_source_errors_total:
+    type: counter
+    unit: count
+    help: Failed source collections during this collector generation
+    source: Trusted collector
+    method: Validated bounded source envelopes
+    group: source
+    labels:
+    - node
+    - source
+    max_series: 504
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Authoritative counter can reset on source replacement; use rate or increase per series.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_snapshot_deadline_timestamp_seconds:
+    type: gauge
+    unit: seconds
+    help: Unix time beyond which the served observation expires
+    source: Trusted collector
+    method: Validated bounded source envelopes
+    group: source
+    labels:
+    - node
+    - source
+    max_series: 504
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_pppoe_active_sessions:
+    type: gauge
+    unit: count
+    help: Active PPPoE rows in the Accel-PPP CLI
+    source: Accel-PPP and rendered PPP plan
+    method: Fixed CLI show and owned worker probe
+    group: bng
+    labels:
+    - node
+    max_series: 3
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_pppoe_expected_sessions:
+    type: gauge
+    unit: count
+    help: Active subscriber circuits assigned by SQL ownership
+    source: PostgreSQL FreeRADIUS aggregate view
+    method: Fixed SQL read-only transaction over the local socket
+    group: aaa
+    labels:
+    - node
+    max_series: 6
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_accel_ready:
+    type: gauge
+    unit: boolean
+    help: Owned Accel-PPP worker is present
+    source: Accel-PPP and rendered PPP plan
+    method: Fixed CLI show and owned worker probe
+    group: bng
+    labels:
+    - node
+    max_series: 3
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_ipv4_pool_utilization_ratio:
+    type: gauge
+    unit: ratio
+    help: Active PPP sessions relative to the configured lab IPv4 pool
+    source: Accel-PPP and rendered PPP plan
+    method: Fixed CLI show and owned worker probe
+    group: bng
+    labels:
+    - node
+    max_series: 3
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_ipv6_prefix_allocations:
+    type: gauge
+    unit: count
+    help: Unexpired bound prefixes in the PD journal
+    source: Stage 07 PD allocation journal
+    method: Verify owned state then count unexpired bound assignments
+    group: pd
+    labels:
+    - node
+    max_series: 3
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_ipv6_prefix_capacity:
+    type: gauge
+    unit: count
+    help: Eligible delegated prefix slots from the rendered plan
+    source: Stage 07 PD allocation journal
+    method: Verify owned state then count unexpired bound assignments
+    group: pd
+    labels:
+    - node
+    max_series: 3
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_forwarding_grants:
+    type: gauge
+    unit: count
+    help: Unexpired generation-verified forwarding grants
+    source: CGNAT and PD grant authorities
+    method: Validate timed grants against owned journal and kernel state
+    group: grants
+    labels:
+    - node
+    - address_family
+    max_series: 6
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_forwarding_grants_unhealthy:
+    type: gauge
+    unit: boolean
+    help: Current grant reconciliation reports an incomplete or invalid observation
+    source: CGNAT and PD grant authorities
+    method: Validate timed grants against owned journal and kernel state
+    group: grants
+    labels:
+    - node
+    - address_family
+    max_series: 6
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_auth_results_total:
+    type: counter
+    unit: count
+    help: Committed production-circuit Framed-User outcomes recorded by FreeRADIUS
+    source: PostgreSQL FreeRADIUS aggregate view
+    method: Fixed SQL read-only transaction over the local socket
+    group: aaa
+    labels:
+    - node
+    - result
+    max_series: 6
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Cumulative retained packet evidence; can reset on database replacement or retention.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_accounting_starts_total:
+    type: counter
+    unit: count
+    help: Committed accounting rows with a packet-derived Start timestamp
+    source: PostgreSQL FreeRADIUS aggregate view
+    method: Fixed SQL read-only transaction over the local socket
+    group: aaa
+    labels:
+    - node
+    max_series: 6
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Cumulative retained packet evidence; can reset on database replacement or retention.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_accounting_stops_total:
+    type: counter
+    unit: count
+    help: Committed accounting rows with a packet-derived Stop timestamp
+    source: PostgreSQL FreeRADIUS aggregate view
+    method: Fixed SQL read-only transaction over the local socket
+    group: aaa
+    labels:
+    - node
+    max_series: 6
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Cumulative retained packet evidence; can reset on database replacement or retention.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_accounting_open_sessions:
+    type: gauge
+    unit: count
+    help: Currently open accounting rows
+    source: PostgreSQL FreeRADIUS aggregate view
+    method: Fixed SQL read-only transaction over the local socket
+    group: aaa
+    labels:
+    - node
+    max_series: 6
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_accounting_pending_admissions:
+    type: gauge
+    unit: count
+    help: Admissions without a bound accounting Start or closed state
+    source: PostgreSQL FreeRADIUS aggregate view
+    method: Fixed SQL read-only transaction over the local socket
+    group: aaa
+    labels:
+    - node
+    max_series: 6
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_accounting_stale_admissions:
+    type: gauge
+    unit: count
+    help: Pending admissions older than 30 seconds
+    source: PostgreSQL FreeRADIUS aggregate view
+    method: Fixed SQL read-only transaction over the local socket
+    group: aaa
+    labels:
+    - node
+    max_series: 6
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_radius_ready:
+    type: gauge
+    unit: boolean
+    help: Owned FreeRADIUS listener is running
+    source: FreeRADIUS process and sockets
+    method: Read-only local process and listener check
+    group: radius
+    labels:
+    - node
+    max_series: 1
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_sql_ready:
+    type: gauge
+    unit: boolean
+    help: Aggregate SQL read-only transaction succeeded
+    source: PostgreSQL FreeRADIUS aggregate view
+    method: Fixed SQL read-only transaction over the local socket
+    group: sql
+    labels:
+    - node
+    max_series: 6
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_conntrack_entries:
+    type: gauge
+    unit: count
+    help: Kernel conntrack count within the CGN namespace
+    source: Kernel namespace sysctls
+    method: Read namespace-local conntrack count and maximum
+    group: cgn
+    labels:
+    - node
+    max_series: 1
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_conntrack_limit:
+    type: gauge
+    unit: count
+    help: Kernel conntrack limit reported in the CGN namespace
+    source: Kernel namespace sysctls
+    method: Read namespace-local conntrack count and maximum
+    group: cgn
+    labels:
+    - node
+    max_series: 1
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_conntrack_utilization_ratio:
+    type: gauge
+    unit: ratio
+    help: Current conntrack entries divided by the reported maximum
+    source: Kernel namespace sysctls
+    method: Read namespace-local conntrack count and maximum
+    group: cgn
+    labels:
+    - node
+    max_series: 1
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_nat_mapping_capacity:
+    type: gauge
+    unit: count
+    help: Canonical deterministic mapping slots
+    source: CGNAT and PD grant authorities
+    method: Validate timed grants against owned journal and kernel state
+    group: grants
+    labels:
+    - node
+    max_series: 6
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_nat_authorized_mappings:
+    type: gauge
+    unit: count
+    help: Distinct unexpired authorized mapping slots
+    source: CGNAT and PD grant authorities
+    method: Validate timed grants against owned journal and kernel state
+    group: grants
+    labels:
+    - node
+    max_series: 6
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_nat_available_mappings:
+    type: gauge
+    unit: count
+    help: Mapping slots without an active grant or reuse quarantine
+    source: CGNAT and PD grant authorities
+    method: Validate timed grants against owned journal and kernel state
+    group: grants
+    labels:
+    - node
+    max_series: 6
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_nat_quarantined_mappings:
+    type: gauge
+    unit: count
+    help: Mapping slots in active reuse quarantine
+    source: CGNAT and PD grant authorities
+    method: Validate timed grants against owned journal and kernel state
+    group: grants
+    labels:
+    - node
+    max_series: 6
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_nat_heartbeat_timestamp_seconds:
+    type: gauge
+    unit: seconds
+    help: UTC heartbeat of the verified conntrack capture worker
+    source: Conntrack capture worker
+    method: Read generation-checked heartbeat and evidence quality
+    group: nat
+    labels:
+    - node
+    max_series: 1
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_nat_evidence_gap:
+    type: gauge
+    unit: boolean
+    help: Capture observation is incomplete or has a reported GAP
+    source: Conntrack capture worker
+    method: Read generation-checked heartbeat and evidence quality
+    group: nat
+    labels:
+    - node
+    max_series: 1
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_bgp_expected_neighbors:
+    type: gauge
+    unit: count
+    help: Neighbors expected by the pinned owned BGP plan
+    source: FRR BGP JSON and transit plan
+    method: Read-only vtysh summary JSON
+    group: bgp
+    labels:
+    - node
+    - address_family
+    max_series: 4
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_bgp_established_neighbors:
+    type: gauge
+    unit: count
+    help: Expected FRR adjacencies in Established state
+    source: FRR BGP JSON and transit plan
+    method: Read-only vtysh summary JSON
+    group: bgp
+    labels:
+    - node
+    - address_family
+    max_series: 4
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_bgp_accepted_prefixes:
+    type: gauge
+    unit: count
+    help: Accepted prefixes in the expected FRR neighbor summary
+    source: FRR BGP JSON and transit plan
+    method: Read-only vtysh summary JSON
+    group: bgp
+    labels:
+    - node
+    - address_family
+    max_series: 4
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_bgp_advertised_prefixes:
+    type: gauge
+    unit: count
+    help: Advertised prefixes in the expected FRR neighbor summary
+    source: FRR BGP JSON and transit plan
+    method: Read-only vtysh summary JSON
+    group: bgp
+    labels:
+    - node
+    - address_family
+    max_series: 4
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_bgp_rib_consistent:
+    type: gauge
+    unit: boolean
+    help: Existing BGP RIB Zebra RIB and kernel FIB validation passed
+    source: FRR, kernel and timed transit fence
+    method: Existing read-only transit policy validation
+    group: transit
+    labels:
+    - node
+    max_series: 2
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_transit_ready:
+    type: gauge
+    unit: boolean
+    help: Existing timed transit authorization validation passed
+    source: FRR, kernel and timed transit fence
+    method: Existing read-only transit policy validation
+    group: transit
+    labels:
+    - node
+    max_series: 2
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_qos_rate_bits_per_second:
+    type: gauge
+    unit: bits/second
+    help: Sum of verified rates for live sessions in each profile and direction
+    source: RADIUS-driven QoS and tc
+    method: Read-only reconciliation of live shaping and policing
+    group: qos
+    labels:
+    - node
+    - service_profile
+    - direction
+    max_series: 18
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_qos_active_bytes:
+    type: gauge
+    unit: bytes
+    help: Sum of cumulative tc bytes over currently verified sessions
+    source: RADIUS-driven QoS and tc
+    method: Read-only reconciliation of live shaping and policing
+    group: qos
+    labels:
+    - node
+    - service_profile
+    - direction
+    max_series: 18
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Gauge can decrease when a session leaves or its tc object is replaced.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_qos_active_dropped_packets:
+    type: gauge
+    unit: count
+    help: Sum of cumulative tc drops over currently verified sessions
+    source: RADIUS-driven QoS and tc
+    method: Read-only reconciliation of live shaping and policing
+    group: qos
+    labels:
+    - node
+    - service_profile
+    - direction
+    max_series: 18
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Gauge can decrease when a session leaves or its tc object is replaced.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_qos_active_overlimits:
+    type: gauge
+    unit: count
+    help: Sum of cumulative tc overlimits over currently verified sessions
+    source: RADIUS-driven QoS and tc
+    method: Read-only reconciliation of live shaping and policing
+    group: qos
+    labels:
+    - node
+    - service_profile
+    - direction
+    max_series: 18
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Gauge can decrease when a session leaves or its tc object is replaced.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_qos_validated_sessions:
+    type: gauge
+    unit: count
+    help: Sessions with validated ingress and egress QoS
+    source: RADIUS-driven QoS and tc
+    method: Read-only reconciliation of live shaping and policing
+    group: qos
+    labels:
+    - node
+    max_series: 18
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_container_cpu_usage_seconds_total:
+    type: counter
+    unit: seconds
+    help: Container cgroup v2 CPU time
+    source: Container cgroup v2
+    method: Read fixed cgroup CPU and memory files
+    group: resources
+    labels:
+    - node
+    - role
+    max_series: 24
+    interval_seconds: 30
+    freshness_seconds: 60
+    reset: Authoritative counter can reset on source replacement; use rate or increase per series.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_container_cpu_quota_cores:
+    type: gauge
+    unit: cores
+    help: Finite container cgroup CPU quota in cores
+    source: Container cgroup v2
+    method: Read fixed cgroup CPU and memory files
+    group: resources
+    labels:
+    - node
+    - role
+    max_series: 24
+    interval_seconds: 30
+    freshness_seconds: 60
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_container_cpu_throttled_seconds_total:
+    type: counter
+    unit: seconds
+    help: Container cgroup v2 CPU throttled time
+    source: Container cgroup v2
+    method: Read fixed cgroup CPU and memory files
+    group: resources
+    labels:
+    - node
+    - role
+    max_series: 24
+    interval_seconds: 30
+    freshness_seconds: 60
+    reset: Authoritative counter can reset on source replacement; use rate or increase per series.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_container_memory_usage_bytes:
+    type: gauge
+    unit: bytes
+    help: Current container cgroup v2 memory use
+    source: Container cgroup v2
+    method: Read fixed cgroup CPU and memory files
+    group: resources
+    labels:
+    - node
+    - role
+    max_series: 24
+    interval_seconds: 30
+    freshness_seconds: 60
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_container_memory_limit_bytes:
+    type: gauge
+    unit: bytes
+    help: Finite container cgroup v2 memory ceiling
+    source: Container cgroup v2
+    method: Read fixed cgroup CPU and memory files
+    group: resources
+    labels:
+    - node
+    - role
+    max_series: 24
+    interval_seconds: 30
+    freshness_seconds: 60
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_interface_bytes_total:
+    type: counter
+    unit: bytes
+    help: Physical inventory interface byte count
+    source: Inventory and kernel iproute2
+    method: Parse ip link statistics for inventory endpoints
+    group: interfaces
+    labels:
+    - node
+    - interface
+    - direction
+    max_series: 92
+    interval_seconds: 30
+    freshness_seconds: 60
+    reset: Authoritative counter can reset on source replacement; use rate or increase per series.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_interface_packets_total:
+    type: counter
+    unit: count
+    help: Physical inventory interface packet count
+    source: Inventory and kernel iproute2
+    method: Parse ip link statistics for inventory endpoints
+    group: interfaces
+    labels:
+    - node
+    - interface
+    - direction
+    max_series: 92
+    interval_seconds: 30
+    freshness_seconds: 60
+    reset: Authoritative counter can reset on source replacement; use rate or increase per series.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_interface_errors_total:
+    type: counter
+    unit: count
+    help: Physical inventory interface error count
+    source: Inventory and kernel iproute2
+    method: Parse ip link statistics for inventory endpoints
+    group: interfaces
+    labels:
+    - node
+    - interface
+    - direction
+    max_series: 92
+    interval_seconds: 30
+    freshness_seconds: 60
+    reset: Authoritative counter can reset on source replacement; use rate or increase per series.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_interface_dropped_packets_total:
+    type: counter
+    unit: count
+    help: Physical inventory interface dropped packet count
+    source: Inventory and kernel iproute2
+    method: Parse ip link statistics for inventory endpoints
+    group: interfaces
+    labels:
+    - node
+    - interface
+    - direction
+    max_series: 92
+    interval_seconds: 30
+    freshness_seconds: 60
+    reset: Authoritative counter can reset on source replacement; use rate or increase per series.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_recovery_pending:
+    type: gauge
+    unit: boolean
+    help: An authoritative BNG recovery operation is pending
+    source: Stage 09 ownership journal
+    method: Read verified persistent recovery state
+    group: recovery
+    labels:
+    - node
+    max_series: 3
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_recovery_duration_seconds:
+    type: gauge
+    unit: seconds
+    help: Latest completed recovery duration measured by the recovery workflow
+    source: Stage 09 ownership journal
+    method: Read verified persistent recovery state
+    group: recovery
+    labels:
+    - node
+    - timing
+    max_series: 3
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_operational_log_ready:
+    type: gauge
+    unit: boolean
+    help: Operational telemetry storage accepted this observation
+    source: Operational event segment store
+    method: Observe bounded segment commit outcome
+    group: logging
+    labels:
+    - node
+    max_series: 1
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_operational_log_errors_total:
+    type: counter
+    unit: count
+    help: Failed log storage attempts or incomplete bounded NAT mirror reads by reason
+    source: Operational event segment store
+    method: Observe fixed failure categories without exposing inputs
+    group: logging
+    labels:
+    - node
+    - reason
+    max_series: 4
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Counter resets on collector generation replacement.
+    missing: Omit the series when missing, stale, malformed, or unauthorized.
+  isp_lab_forwarding_grants_witnessed:
+    type: gauge
+    unit: boolean
+    help: Read succeeded for this IP family independently
+    source: Trusted collector
+    method: Owned read-only evidence witness
+    group: grants
+    labels:
+    - node
+    - address_family
+    max_series: 4
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit invalid or absent evidence.
+  isp_lab_forwarding_grants_deadline_timestamp_seconds:
+    type: gauge
+    unit: seconds
+    help: Earliest witnessed expiry of an active grant
+    source: Trusted collector
+    method: Owned read-only evidence witness
+    group: grants
+    labels:
+    - node
+    - address_family
+    max_series: 4
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit invalid or absent evidence.
+  isp_lab_reconciler_timer_active:
+    type: gauge
+    unit: boolean
+    help: Owned systemd timer is armed for this reconciler
+    source: Trusted collector
+    method: Owned read-only evidence witness
+    group: reconciliation
+    labels:
+    - node
+    - reconciler
+    max_series: 3
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit invalid or absent evidence.
+  isp_lab_operational_nat_mirror_complete:
+    type: gauge
+    unit: boolean
+    help: The mirror reached the retained NAT manifest without an unresolved coverage gap
+    source: Trusted collector
+    method: Owned read-only evidence witness
+    group: logging
+    labels:
+    - node
+    max_series: 1
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit invalid or absent evidence.
+  isp_lab_forwarding_grants_state:
+    type: gauge
+    unit: boolean
+    help: Verified grant observation state for one access node and IP family
+    source: Trusted collector
+    method: Bounded ownership, kernel, and session evidence
+    group: grants
+    labels:
+    - node
+    - address_family
+    - grant_state
+    max_series: 24
+    interval_seconds: 15
+    freshness_seconds: 45
+    reset: Current observation only.
+    missing: Omit expired or invalid measurements.
+unavailable:
+  ppp_reconnect_total: Accel-PPP sessions do not provide a persistent reconnect counter.
+  accounting_interims_total: radacct persists the latest update and cumulative usage without a lossless Interim
+    packet ledger.
+  forwarding_grants_expired_total: Timed sets remove elements without a durable per-expiration or revocation
+    event stream.
+  unauthenticated_radius_rejects_total: Untrusted or pre-policy requests need not reach the durable authentication
+    log.
+  reconciler_last_success_timestamp_seconds: A timer being armed is observable. The three reconcilers do not publish a uniform verified successful-cycle timestamp.
+  unobserved_failure_rto_seconds: The point when an unobserved worker failure actually occurred is unknown.

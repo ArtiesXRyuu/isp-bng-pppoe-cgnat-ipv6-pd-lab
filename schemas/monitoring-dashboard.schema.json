@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "required": ["uid", "title", "schemaVersion", "version", "panels", "timezone", "editable", "time"],
+  "properties": {
+    "uid": {"type": "string", "pattern": "^lab-[a-z-]+$"},
+    "title": {"type": "string", "minLength": 1},
+    "schemaVersion": {"const": 41},
+    "version": {"type": "integer", "minimum": 1},
+    "timezone": {"const": "utc"},
+    "editable": {"const": false},
+    "panels": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "type", "datasource", "gridPos", "fieldConfig", "targets"],
+        "properties": {
+          "id": {"type": "integer", "minimum": 1},
+          "type": {"const": "timeseries"},
+          "fieldConfig": {
+            "required": ["defaults"],
+            "properties": {
+              "defaults": {
+                "required": ["unit", "noValue", "custom"],
+                "properties": {
+                  "unit": {"enum": ["bps", "bytes", "s", "percentunit", "short", "ops"]},
+                  "noValue": {"const": "No data"},
+                  "custom": {"required": ["spanNulls"], "properties": {"spanNulls": {"const": false}}}
+                }
+              }
+            }
+          },
+          "targets": {"type": "array", "minItems": 1}
+        }
+      }
+    }
+  }
+}

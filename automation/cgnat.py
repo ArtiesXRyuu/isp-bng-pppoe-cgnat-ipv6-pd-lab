@@ -107,7 +107,7 @@ def scoped_delete(execute, filters, *, family="ipv4"):
 
 def validate_kernel_grants(document, groups, active):
     interfaces = {row["interface"]: row["ifindex"] for row in active}
-    actual = {}
+    actual, expiration = {}, []
     for item in document["nftables"]:
         kind = next((kind for kind in ("set", "map") if kind in item), None)
         if kind is None or item[kind]["name"] not in groups:
@@ -140,6 +140,7 @@ def validate_kernel_grants(document, groups, active):
                 type(expires) is int and 0 < expires <= LEASE_SECONDS,
                 "expired or unbounded CGNAT kernel grant",
             )
+            expiration.append(expires)
             value = value["elem"]["val"]
             if isinstance(value, dict):
                 value = tuple(value["concat"])
@@ -159,6 +160,7 @@ def validate_kernel_grants(document, groups, active):
         ),
         "CGNAT journal and kernel grants disagree",
     )
+    return min(expiration, default=None)
 
 
 def firewall_signature(document, rendered):

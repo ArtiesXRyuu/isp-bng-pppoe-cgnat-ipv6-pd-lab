@@ -1,0 +1,87 @@
+groups:
+  - name: isp-lab-alerts
+    rules:
+      - alert: BNGActiveDown
+        expr: (isp_lab_accel_ready == 0) and on (node) (isp_lab_pppoe_expected_sessions > 0) and on (node) isp_lab:source_fresh{source="aaa"} and on (node) isp_lab:source_fresh{source="bng"}
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: 'Expected active BNG worker is down'
+          description: 'The owned Accel-PPP worker is absent on {{ $labels.node }} with enabled circuits.'
+          runbook: docs/operations/runbooks/pppoe-session-failure.md
+      - alert: AuthenticationRejectSpike
+        expr: (isp_lab:auth_reject_ratio_5m > 0.4) and on (node) (isp_lab:auth_attempts_5m >= 5)
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: 'RADIUS reject ratio exceeds the lab threshold'
+          description: 'More than 40 percent of at least five recorded authentication outcomes were rejects in five minutes.'
+          runbook: docs/operations/runbooks/radius-reject-spike.md
+      - alert: CGNConntrackHigh
+        expr: (isp_lab_conntrack_utilization_ratio > 0.8) and on (node) isp_lab:source_fresh{source="cgn"}
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: 'CGN conntrack above 80 percent'
+          description: 'Kernel conntrack entries exceed 80 percent of the reported maximum.'
+          runbook: docs/operations/runbooks/cgnat-capacity.md
+      - alert: IPv6PrefixCapacityHigh
+        expr: isp_lab:ipv6_prefix_utilization_ratio > 0.8
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: 'IPv6 prefix pool above 80 percent'
+          description: 'Unexpired allocations exceed 80 percent of the rendered pool on {{ $labels.node }}.'
+          runbook: docs/operations/runbooks/ipv6-pd-capacity.md
+      - alert: BGPNeighborDown
+        expr: (isp_lab_bgp_established_neighbors < on (node, address_family) isp_lab_bgp_expected_neighbors) and on (node) isp_lab:source_fresh{source="bgp"}
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: 'Expected BGP neighbor is down'
+          description: 'The scoped {{ $labels.address_family }} adjacency on {{ $labels.node }} is down.'
+          runbook: docs/operations/runbooks/bgp-neighbor-down.md
+      - alert: ExporterStale
+        expr: |
+          (up{nms="nms-01"} == 0)
+          or (up{nms="nms-01"} == 1 unless on (job) isp_lab_source_up)
+          or max by (node, source) (
+            (isp_lab_source_up == 0)
+            or (isp_lab_snapshot_deadline_timestamp_seconds <= time())
+            or (isp_lab:source_expected unless on (node, source) isp_lab:source_fresh)
+          )
+          or isp_lab:measurement_missing
+        for: 45s
+        labels: {severity: warning}
+        annotations:
+          summary: 'Monitoring source is unavailable or stale'
+          description: 'Either HTTP scraping failed or the trusted collector could not publish a fresh observation.'
+          runbook: docs/operations/runbooks/exporter-stale.md
+      - alert: SubscriberGrantUnhealthy
+        expr: |
+          ((isp_lab_forwarding_grants_unhealthy == 1) and on (node) isp_lab:source_fresh{source="grants"})
+          or (isp_lab_forwarding_grants_witnessed == 0)
+          or (isp_lab_forwarding_grants_state{grant_state="unknown"} == 1)
+          or (isp_lab_forwarding_grants_deadline_timestamp_seconds <= time())
+        for: 30s
+        labels: {severity: critical}
+        annotations:
+          summary: 'Subscriber forwarding grants are unhealthy'
+          description: 'An owned {{ $labels.address_family }} grant set could not be verified as current.'
+          runbook: docs/operations/runbooks/pppoe-session-failure.md
+      - alert: RecoveryPending
+        expr: (isp_lab_recovery_pending == 1) and on (node) isp_lab:source_fresh{source="recovery"}
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: 'BNG recovery remains pending'
+          description: 'An ownership transition has not reached RECOVERED on {{ $labels.node }}.'
+          runbook: docs/operations/runbooks/bng-recovery.md
+      - alert: OperationalLoggingDegraded
+        expr: (isp_lab_operational_log_ready == 0) or (isp_lab_operational_nat_mirror_complete == 0)
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: 'Operational telemetry is degraded'
+          description: 'Check private JSONL write health and retained NAT mirror continuity separately.'
+          runbook: docs/operations/runbooks/log-evidence-gap.md

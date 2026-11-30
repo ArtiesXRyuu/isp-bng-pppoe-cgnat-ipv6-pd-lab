@@ -33,7 +33,7 @@ from automation.runtime import (
     preflight,
     run,
 )
-from automation.stage02 import IMAGE_ROLES, PROJECT, image_name, load_lock
+from automation.stage02 import PROJECT, image_family, image_name, load_lock
 from automation.topology import (
     MANAGEMENT_DEVICE,
     PPP_ROLES,
@@ -174,6 +174,7 @@ def save_state(path, plan, inventory, image_ids, instance):
                 "image_ids": image_ids,
                 **({"cgnat": True} if plan.get("cgnat") else {}),
                 **({"bgp": True} if plan.get("bgp") else {}),
+                **({"monitoring": True} if plan.get("monitoring") else {}),
             }
         ),
         encoding="utf-8",
@@ -194,6 +195,9 @@ def load_state(path, profile):
     if info.get("bgp") is True:
         require(info.get("cgnat") is True, "BGP needs the owned dual-stack plan")
         plan["bgp"] = True
+    if info.get("monitoring") is True:
+        require(profile == "full" and plan.get("bgp"), "monitoring requires full dual-stack BGP")
+        plan["monitoring"] = True
     validate_topology(yaml.safe_load((path / "lab.clab.yml").read_text()), plan, instance)
     return plan, info
 
@@ -211,6 +215,12 @@ def remove_instance(path, plan, instance, clab_started):
             "foreign attachment on management network; refusing destroy",
         )
     if clab_started:
+        if plan.get("monitoring"):
+            from automation.observability import DESTROYING, monitor_lock, stop
+
+            with monitor_lock(path):
+                (path / DESTROYING).touch(mode=0o600)
+                stop(path, instance, rows.get("nms-01"))
         if (path / "bgp.json").exists():
             from automation.cgnat_reconcile import stop
 
@@ -366,7 +376,7 @@ def configure(plan, rows, path=None, instance=None):
 
 
 def verify_container(row, node, image_ids, plan):
-    tag = image_name(IMAGE_ROLES[node["role"]])
+    tag = image_name(image_family(plan, node["role"]))
     name = row["Name"]
     host = row["HostConfig"]
     networks = row["NetworkSettings"]["Networks"]
@@ -392,8 +402,21 @@ def verify_container(row, node, image_ids, plan):
             and mounts[0].get("Destination") == destination
             and mounts[0].get("RW") is True
         )
+    elif node["role"] == "monitoring" and plan.get("monitoring"):
+        from automation.observability import MEMORY, RUNTIME, TMPFS
+
+        mounts_valid = (
+            not host.get("Binds")
+            and host.get("Tmpfs") == {RUNTIME: TMPFS}
+            and all(
+                mount.get("Type") == "tmpfs" and mount.get("Destination") == RUNTIME
+                for mount in row.get("Mounts") or []
+            )
+            and host.get("Memory") == MEMORY
+            and host.get("CpuQuota") == host.get("CpuPeriod") == 100000
+        )
     else:
-        mounts_valid = not host.get("Binds") and not row.get("Mounts")
+        mounts_valid = not host.get("Binds") and not row.get("Mounts") and not host.get("Tmpfs")
     require(
         row["Config"]["User"] == "65534:65534"
         and not host["Privileged"]
@@ -975,6 +998,10 @@ def main():
             "nat-trace",
             "destroy",
             "release-gate",
+            "configure-monitoring",
+            "monitoring-status",
+            "monitoring-cycle",
+            "stop-monitoring",
         ),
     )
     parser.add_argument("--profile", choices=PROFILES, default="smoke")
@@ -983,6 +1010,9 @@ def main():
     parser.add_argument("--probe", action="store_true", help="allow a temporary network namespace")
     parser.add_argument("--instance", help="require this recorded deployment ID")
     parser.add_argument("--cgnat", action="store_true", help="enable Stage 06 on deployment")
+    parser.add_argument(
+        "--monitoring", action="store_true", help="opt into the full monitoring image"
+    )
     parser.add_argument("--ipv6", action="store_true", help="check Stage 07 preflight")
     parser.add_argument("--bgp", action="store_true", help="check Stage 08 preflight")
     parser.add_argument("--prefix", help="delegated /56 for pd-lookup")
@@ -1019,7 +1049,14 @@ def main():
     parser.add_argument("--retain-raw", action="store_true")
     parser.add_argument("--subscriber")
     args = parser.parse_args()
+    monitoring_actions = {
+        "configure-monitoring",
+        "monitoring-status",
+        "monitoring-cycle",
+        "stop-monitoring",
+    }
     mutations = {
+        *monitoring_actions - {"monitoring-status"},
         "deploy",
         "destroy",
         "configure-access",
@@ -1104,10 +1141,15 @@ def main():
             args.instance is not None
             and args.action
             not in {"destroy", "nat-trace", "cgnat-cycle", "ipv6-cycle", "bgp-cycle"}
+            | monitoring_actions
         )
         or (args.ipv6 and args.action != "preflight")
         or (args.bgp and args.action not in {"preflight", "deploy"})
         or (args.cgnat and args.action not in {"deploy", "preflight"})
+        or (args.monitoring and args.action not in {"build", "deploy"})
+        or (
+            args.monitoring and args.action == "deploy" and (args.profile != "full" or not args.bgp)
+        )
         or ((args.node or args.interface) and args.action != "capture-l2")
     ):
         parser.error("option is unsupported for this action")
@@ -1116,7 +1158,7 @@ def main():
         if args.action == "bootstrap":
             bootstrap(args.apply)
         elif args.action == "build":
-            build(args.scan)
+            build(args.scan, args.monitoring)
         elif args.action == "release-gate":
             from automation.security_gate import release
 
@@ -1139,6 +1181,8 @@ def main():
                 transit_plan(args.profile, inventory)
                 service_plans(inventory)
                 plan["bgp"] = True
+                if args.monitoring:
+                    plan["monitoring"] = True
                 print("Stage 08 plan checked. FRR, tc and iperf3 require owned-node checks.")
             if args.action == "preflight":
                 if args.cgnat:
@@ -1159,6 +1203,10 @@ def main():
             require_root(args.action)
             docker_endpoint()
             path = STATE_ROOT / args.profile
+            if args.action in monitoring_actions:
+                from automation.observability import handle
+
+                return handle(path, args)
             if args.action in {"cgnat-cycle", "ipv6-cycle", "bgp-cycle"}:
                 from automation.cgnat_reconcile import cycle
 

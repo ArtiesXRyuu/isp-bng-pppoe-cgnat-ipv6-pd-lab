@@ -203,3 +203,11 @@ install management-plane restrictions within owned namespaces. The full
 profile supports an explicit BNG-01 circuit transfer to BNG-02 and controlled
 failback. See [security architecture](docs/architecture/security-resilience.md)
 and [the recovery runbook](docs/operations/recovery.md).
+
+### Stage 10 observability
+
+The full profile can opt in to Prometheus, Grafana, and structured operational
+logging on the existing NMS-01 node. Use `make monitoring-config PROFILE=full`
+to render the configuration. The [monitoring operations guide](docs/operations/monitoring.md)
+covers activation, private access, health, and retention. Start with the
+[NOC runbooks](docs/operations/runbooks/index.md) when a lab alert fires.

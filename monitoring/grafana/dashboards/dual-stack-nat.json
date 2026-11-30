@@ -1,0 +1,295 @@
+{
+  "uid": "lab-dual-stack-nat",
+  "title": "Dual-stack and CGNAT",
+  "schemaVersion": 41,
+  "version": 1,
+  "timezone": "utc",
+  "editable": false,
+  "refresh": "30s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Conntrack utilization",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_conntrack_utilization_ratio) and on (node) isp_lab:source_fresh{source=\"cgn\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Delegated-prefix pool utilization",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "isp_lab:ipv6_prefix_utilization_ratio",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "IPv4 pool utilization",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_ipv4_pool_utilization_ratio) and on (node) isp_lab:source_fresh{source=\"bng\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Configured NAT slots",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_nat_mapping_capacity) and on (node) isp_lab:source_fresh{source=\"grants\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Active authorized NAT slots",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_nat_authorized_mappings) and on (node) isp_lab:source_fresh{source=\"grants\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Quarantined NAT slots",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_nat_quarantined_mappings) and on (node) isp_lab:source_fresh{source=\"grants\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Available NAT slots",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_nat_available_mappings) and on (node) isp_lab:source_fresh{source=\"grants\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Forwarding grants",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab:forwarding_grants_current) and on (node) isp_lab:source_fresh{source=\"grants\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    }
+  ]
+}

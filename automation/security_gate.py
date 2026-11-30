@@ -249,7 +249,7 @@ def verify_scan(directory, image_id, row, approved):
     validate_scan_evidence(row, report, sbom, image_id, load_lock()["stage02"]["trivy"]["version"])
 
 
-def verify_provenance(directory, image_id, row, base_digest=None):
+def verify_provenance(directory, image_id, row, base_digest=None, grafana_digest=None):
     value = artifact(directory, row)
     provenance = (
         value.get("buildx.build.provenance") or value["buildx.build.provenance/linux/amd64"]
@@ -287,15 +287,27 @@ def verify_provenance(directory, image_id, row, base_digest=None):
         "Buildx provenance is incomplete or belongs to another image or base",
     )
 
+    if grafana_digest:
+        require(
+            any(
+                item["uri"].startswith("pkg:docker/")
+                and "grafana/grafana@" in item["uri"]
+                and item["digest"].get("sha256") == grafana_digest.removeprefix("sha256:")
+                for item in provenance["materials"]
+            ),
+            "Buildx provenance lacks the pinned Grafana material",
+        )
+
 
 def release():
     from automation.images import (
-        FAMILIES,
         GENERATED,
         METADATA,
+        RELEASE_FAMILIES,
         build_fingerprint,
         build_inputs,
         image_metadata,
+        source_pins,
     )
     from automation.stage02 import image_name
 
@@ -307,23 +319,25 @@ def release():
     metadata = json.loads(METADATA.read_text())
     require(metadata["fingerprint"] == build_fingerprint(), "stale image build")
     images = metadata["images"]
-    require(metadata["package_plans"] == build_inputs(lock), "stale exact package plans")
+    require(metadata["package_plans"] == build_inputs(lock, True), "stale exact package plans")
     require(
-        metadata["source_pins"]
-        == {
-            key: lock["stage02"][key]
-            for key in ("ubuntu_image", "apt_snapshot", "accel_ppp", "odhcp6c")
-        },
-        "stale source pins in build evidence",
+        metadata["source_pins"] == source_pins(lock, True), "stale source pins in build evidence"
     )
-    require(set(images) == {image_name(name) for name in FAMILIES}, "missing release images")
+    require(
+        set(images) == {image_name(name) for name in RELEASE_FAMILIES}, "missing release images"
+    )
     approved = exception_policy()
     checked = {}
     for tag, row in images.items():
         current = image_metadata(tag)
         image_id = row["id"]
         require(current["id"] == image_id, "image tag has changed since build")
-        verify_provenance(directory, image_id, row["provenance"])
+        grafana = (
+            lock["runtime"]["monitoring"]["grafana_image"].split("@")[1]
+            if tag == image_name("monitoring")
+            else None
+        )
+        verify_provenance(directory, image_id, row["provenance"], grafana_digest=grafana)
         if image_id not in checked:
             scan = row["scan"]
             verify_scan(directory, image_id, scan, approved)

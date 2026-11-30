@@ -22,6 +22,16 @@ def private_key():
     return secrets.token_hex(32)
 
 
+def monitoring_role_sql():
+    return [
+        "SELECT pg_advisory_xact_lock(105060);",
+        "SELECT 'CREATE ROLE isp_metrics NOLOGIN' WHERE NOT EXISTS "
+        "(SELECT 1 FROM pg_roles WHERE rolname = 'isp_metrics') \\gexec",
+        "ALTER ROLE isp_metrics NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE "
+        "NOREPLICATION NOBYPASSRLS PASSWORD NULL;",
+    ]
+
+
 def bootstrap_sql(keys):
     # Generated hex has no metacharacters. This script travels only through stdin.
     if any(not re.fullmatch(r"[0-9a-f]{64}", keys.get(role, "")) for role in ROLES):
@@ -36,6 +46,7 @@ def bootstrap_sql(keys):
             f"ALTER ROLE {role} SET timezone = 'UTC';",
         ]
     statements += [
+        *monitoring_role_sql(),
         "COMMIT;",
         f"SELECT 'CREATE DATABASE {DB} OWNER isp_owner' WHERE NOT EXISTS "
         f"(SELECT 1 FROM pg_database WHERE datname = '{DB}') \\gexec",
@@ -171,6 +182,23 @@ class Database:
         )
 
     def migrate(self):
+        # A previously deployed database may predate this non-login role.
+        self.command(
+            "runuser",
+            "-u",
+            "postgres",
+            "--",
+            f"{PG}/psql",
+            "-Xq",
+            "-v",
+            "ON_ERROR_STOP=1",
+            "-h",
+            SOCKET,
+            "-d",
+            DB,
+            sql="\n".join(("BEGIN;", *monitoring_role_sql(), "COMMIT;", "")),
+            label="PostgreSQL monitoring role setup",
+        )
         self.psql(migration_sql(migrations()))
 
     def seed(self, book):

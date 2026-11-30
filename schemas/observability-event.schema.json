@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "event_time",
+    "observed_time",
+    "source_node",
+    "lab_run",
+    "config_sha256",
+    "event_id",
+    "mapping_sha256",
+    "evidence_source",
+    "event_type",
+    "severity",
+    "quality"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "event_time": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "observed_time": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "source_node": {
+      "type": "string",
+      "pattern": "^(bng-0[12]|edge-01|upstream-01|cgn-01|aaa-01|db-01|nms-01)$"
+    },
+    "lab_run": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "config_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "event_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "mapping_sha256": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "evidence_source": {
+      "enum": [
+        "accel-cli",
+        "radius-accounting",
+        "pd-coverage",
+        "conntrack",
+        "grant-journal",
+        "frr",
+        "tc-validation",
+        "ownership-journal",
+        "release-gate"
+      ]
+    },
+    "event_type": {
+      "enum": [
+        "source-available",
+        "source-unavailable",
+        "measurement-increased",
+        "measurement-decreased",
+        "gap",
+        "gap-cleared",
+        "clock-discontinuity",
+        "mirror-discontinuity",
+        "nat-flow-opened"
+      ]
+    },
+    "severity": {
+      "enum": [
+        "info",
+        "warning"
+      ]
+    },
+    "quality": {
+      "enum": [
+        "observation",
+        "source-timestamp",
+        "incomplete"
+      ]
+    }
+  }
+}

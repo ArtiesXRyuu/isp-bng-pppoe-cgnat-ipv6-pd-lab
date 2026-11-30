@@ -1,0 +1,540 @@
+{
+  "uid": "lab-system-health",
+  "title": "System and source health",
+  "schemaVersion": 41,
+  "version": 1,
+  "timezone": "utc",
+  "editable": false,
+  "refresh": "30s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Source collection succeeded",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "isp_lab_source_up",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Source collection duration",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "isp_lab_source_collection_duration_seconds",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Age of last source success",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "time() - isp_lab_source_last_success_timestamp_seconds",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Source collection errors",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "increase(isp_lab_source_errors_total[5m])",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "CPU use",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(rate(isp_lab_container_cpu_usage_seconds_total[2m])) and on (node) isp_lab:source_fresh{source=\"resources\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "CPU quota in cores",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_container_cpu_quota_cores) and on (node) isp_lab:source_fresh{source=\"resources\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "CPU throttle time",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(rate(isp_lab_container_cpu_throttled_seconds_total[2m])) and on (node) isp_lab:source_fresh{source=\"resources\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Memory use",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_container_memory_usage_bytes) and on (node) isp_lab:source_fresh{source=\"resources\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "Memory limit",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_container_memory_limit_bytes) and on (node) isp_lab:source_fresh{source=\"resources\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "title": "Pending BNG recovery",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_recovery_pending) and on (node) isp_lab:source_fresh{source=\"recovery\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "title": "Last measured recovery duration",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_recovery_duration_seconds) and on (node) isp_lab:source_fresh{source=\"recovery\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "title": "NAT evidence GAP",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 40,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_nat_evidence_gap) and on (node) isp_lab:source_fresh{source=\"nat\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 13,
+      "title": "Operational log storage",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_operational_log_ready) and on (node) isp_lab:source_fresh{source=\"logging\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "title": "Reconciler timers armed",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_reconciler_timer_active) and on (node) isp_lab:source_fresh{source=\"reconciliation\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "title": "NAT operational mirror completeness",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 56,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_operational_nat_mirror_complete) and on (node) isp_lab:source_fresh{source=\"logging\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    }
+  ]
+}

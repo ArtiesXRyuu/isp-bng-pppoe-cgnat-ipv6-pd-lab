@@ -206,3 +206,14 @@ Use `make integration-security PROFILE=smoke APPLY=1`, the full equivalent,
 and `make integration-resilience PROFILE=full APPLY=1` on the isolated runtime.
 An individual fixture exercises its specified scenario. The full acceptance
 checklist also needs evidence across the documented threat boundaries.
+
+## Stage 10 observability evidence
+
+Default CI checks exporter parsers, freshness, labels, Grafana JSON and JSONL,
+and runs checksum-pinned promtool configuration and alert tests. PostgreSQL
+userspace tests verify aggregate accuracy, restricted SQL privileges and Stop
+semantics. A separate opt-in userspace test starts the actual pinned Prometheus
+and Grafana binaries with a synthetic snapshot and verifies API provisioning and
+absence handling. This demonstrates the monitoring chain rather than ISP event
+attribution. The owned full-profile target requires `PROFILE=full APPLY=1`.
+Record M01 through M05 individually with actual live source evidence.
