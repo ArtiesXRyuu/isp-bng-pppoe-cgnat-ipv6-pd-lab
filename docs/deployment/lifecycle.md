@@ -13,12 +13,12 @@ make destroy PROFILE=smoke APPLY=1
 ```
 
 Replace `smoke` with `full` consistently for the larger profile. The profiles
-use the same management subnet and therefore cannot run together. There is
-no scale deployment target. `make topology` writes a deterministic design
+use the same management subnet and therefore cannot run together. Use the opt-in scale validation target for expanded access fixtures. `make topology` writes a deterministic design
 output for review. Use the deployment script to run a lab so that the internal
 management bridge, ownership token and baseline policies are installed.
 
-Deploy performs pin, privilege, name and subnet checks, compares local
+Baseline deploy starts topology and access. The [quickstart](quickstart.md) uses
+`make up` for ordered broadband setup and optional monitoring. Deploy performs pin, privilege, name and subnet checks, compares local
 image IDs against recorded build metadata, and creates a labelled internal
 Docker bridge. Containerlab starts idling non-root processes, then creates
 veth pairs. A bounded post-deployment step waits for the required endpoints,

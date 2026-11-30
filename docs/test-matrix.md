@@ -9,10 +9,10 @@ Validated against `tests/matrix.yml`.
 | F03 | both | static | `Makefile::check-ci` | IMPLEMENTED |
 | F04 | both | static | `tests/unit::unit` | IMPLEMENTED |
 | C01 | both | build | `automation/images.py::validate-build` | IMPLEMENTED |
-| C02 | both | kernel | `tests/integration/test_lifecycle.py::test_smoke_lifecycle` | PARTIAL COVERAGE |
+| C02 | both | kernel | `tests/integration/test_lifecycle.py::test_smoke_lifecycle` | IMPLEMENTED |
 | C03 | both | host | `automation/runtime.py::preflight` | IMPLEMENTED |
-| C04 | both | kernel | `tests/integration/test_lifecycle.py::test_smoke_lifecycle` | PARTIAL COVERAGE |
-| C05 | both | kernel | `tests/integration/test_lifecycle.py::test_smoke_lifecycle` | PARTIAL COVERAGE |
+| C04 | both | kernel | `tests/integration/test_lifecycle.py::test_smoke_lifecycle` | IMPLEMENTED |
+| C05 | both | kernel | `tests/integration/test_lifecycle.py::test_smoke_lifecycle` | IMPLEMENTED |
 | L01 | both | kernel | `tests/integration/test_vlan.py::test_vlan_profiles` | IMPLEMENTED |
 | L02 | both | kernel | `tests/integration/test_vlan.py::test_vlan_profiles` | IMPLEMENTED |
 | L03 | full | kernel | `tests/integration/test_vlan.py::test_vlan_profiles` | IMPLEMENTED |
@@ -54,7 +54,12 @@ Validated against `tests/matrix.yml`.
 | M04 | full | kernel | `tests/integration/test_monitoring.py::test_owned_full_exercise_session_and_alert` | IMPLEMENTED |
 | M05 | full | kernel | `tests/integration/test_monitoring.py::test_owned_full_exercise_nat_pd_and_operational_evidence` | PARTIAL COVERAGE |
 | T01 | both | static | `tests/unit::check-test-matrix` | IMPLEMENTED |
-| T02 | both | kernel | `tests/integration/test_lifecycle.py::test_smoke_lifecycle` | PARTIAL COVERAGE |
+| T02 | both | kernel | `tests/integration/test_lifecycle.py::test_smoke_lifecycle` | IMPLEMENTED |
 | T03 | full | kernel | `tests/resilience/test_bng_reconnect.py::test_s03_s04_reconnect_and_failback` | IMPLEMENTED |
 | T04 | both | host | `automation/validation.py::validate-smoke` | IMPLEMENTED |
 | T05 | full | kernel | `tests/performance/test_scale.py::test_scale_runtime` | PARTIAL COVERAGE |
+| Z01 | both | kernel | `tests/integration/test_lifecycle.py::test_release_chain` | IMPLEMENTED |
+| Z02 | both | kernel | `tests/integration/test_lifecycle.py::test_smoke_lifecycle` | IMPLEMENTED |
+| Z03 | both | host | `automation/reporting/cli.py::release` | IMPLEMENTED |
+| Z04 | both | build | `automation/release_candidate.py::verify` | IMPLEMENTED |
+| Z05 | both | userspace | `automation/reporting/manifest.py::shareable` | IMPLEMENTED |

@@ -123,11 +123,15 @@ def verify(root):
         raise ValueError("missing mandatory run artifacts")
     summary = json.loads(read_entry(root, "summary.json"))
     validate_document("validation-summary", summary)
+    from automation.reporting.matrix import expected_ids
+
     if (
         summary["run_id"] != root.name
         or summary["status"] != document["status"]
         or summary["mode"] != document["mode"]
         or summary["profile"] != document["profile"]
+        or set(summary["acceptance"]) != set(document["acceptance_ids"])
+        or set(document["acceptance_ids"]) != expected_ids()
     ):
         raise ValueError("summary does not match manifest")
     commands = {}
@@ -182,20 +186,23 @@ def seal(root, document):
     atomic_bytes(root / "manifest.sha256", (digest + "\n").encode())
 
 
+def sanitized_summary(summary):
+    if any(re.search(r"(?:^|-)sub-[0-9]{3}(?:$|-)", row["id"]) for row in summary["suites"]):
+        raise ValueError("sensitive suite identity cannot be shared")
+    return {
+        **summary,
+        "suites": [{k: v for k, v in row.items() if k != "reason"} for row in summary["suites"]],
+    }
+
+
 def shareable(root, destination):
     """Copy only schema-validated, structured output into an empty upload location."""
     document, summary = verify(root)
-    validate_document("validation-summary", summary)
+    sanitized = sanitized_summary(summary)
     if destination.exists():
         raise ValueError("upload destination must be new")
     # Never copy logs, raw XML, command arguments, manifest host paths, or private metadata.
     destination.mkdir(mode=0o700)
-    if any(re.search(r"(?:^|-)sub-[0-9]{3}(?:$|-)", row["id"]) for row in summary["suites"]):
-        raise ValueError("sensitive suite identity cannot be shared")
-    sanitized = {
-        **summary,
-        "suites": [{k: v for k, v in row.items() if k != "reason"} for row in summary["suites"]],
-    }
     atomic_json(destination / "summary.json", sanitized)
     atomic_json(
         destination / "hashes.json",

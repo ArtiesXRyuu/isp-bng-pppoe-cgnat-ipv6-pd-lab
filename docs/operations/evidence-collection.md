@@ -34,3 +34,21 @@ A runtime report may index only the artifacts safely present and supported by
 the fixture. Missing mandatory evidence remains blocked or inconclusive even
 when the corresponding setup command ran. Re-run the named suite with the
 same reviewed revision to replace stale evidence.
+
+## Candidate checksums and commit-bound decisions
+
+`make release-manifest` generates source metadata after all intended files
+are in the Git index. The source fingerprint covers every indexed regular
+file except the two release metadata files. The checksum list covers those
+source files and the manifest. Verify with `make check-release` and
+`sha256sum --check release/checksums.txt` from the checkout. The release
+gate independently reconfirms image-specific build, Trivy, SBOM and
+provenance evidence.
+
+`make release-check RUN_ID="..." RELEASE_OUTPUT=artifacts/runtime-release.json`
+evaluates fresh sealed runs at one clean revision. Choose a new filename.
+The decision records the exact commit, source-manifest hash, per-run seal
+hashes, profile, host platform, times, verdicts and test totals. The
+tracked source metadata states evidence requirements. Scan sanitized
+exports before sharing. Keep raw captures, attribution and service logs in
+their private scope.

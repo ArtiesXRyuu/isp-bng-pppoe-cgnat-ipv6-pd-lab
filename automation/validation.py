@@ -112,6 +112,15 @@ def runtime_suites(profile, subscribers):
             "ISP_LAB_INTEGRATION",
             "1",
             extra=(("ISP_VALIDATION_LIFECYCLE_PROFILE", profile),),
+            options=("-k", "test_smoke_lifecycle"),
+        ),
+        run(
+            "release-chain",
+            "integration/test_lifecycle.py",
+            "ISP_LAB_INTEGRATION",
+            "1",
+            extra=(("ISP_VALIDATION_LIFECYCLE_PROFILE", profile),),
+            options=("-k", "test_release_chain"),
         ),
         run("l2", "integration/test_vlan.py", "ISP_LAB_L2_PROFILE"),
         run(
@@ -222,6 +231,7 @@ def plan(mode, profile, subscribers=10):
             ("tool:promtool",),
         ),
         Suite("matrix", (sys.executable, "-m", "automation.reporting.cli", "matrix")),
+        mk("candidate", "check-release"),
         pytest_suite("unit", ("tests/unit",), timeout=300),
     ]
     if mode in RUNTIME_MODES:
@@ -396,7 +406,7 @@ def cleanup(profile, run_id, retain):
         return results.SKIPPED, None
     code, _, issue = execute(
         (*LIFECYCLE, "destroy", "--apply", "--profile", profile, "--instance", owner["instance"]),
-        child_environment(),
+        {**child_environment(), "ISP_VALIDATION_RUN": run_id},
         180,
     )
     return (results.PASS if code == 0 and not issue and not path.exists() else results.FAIL), code
@@ -547,20 +557,30 @@ def preflight(profile, env, root, *, probe=False):
     )
 
 
-def ensure_images(profile, mode):
-    from automation.images import verify_images
+def image_plan(profile, mode):
     from automation.topology import make_plan
 
     selected = make_plan(profile, load_inventory())
-    selected.update(cgnat=True, bgp=True)
-    if mode in {"full", "build"}:
-        selected["monitoring"] = True
+    selected.update(cgnat=True, bgp=True, monitoring=mode in {"full", "build"})
+    return selected
+
+
+def runtime_image_tags(profile, mode):
+    from automation.stage02 import image_family, image_name
+
+    plan = image_plan(profile, mode)
+    return {image_name(image_family(plan, row["role"])) for row in plan["nodes"].values()}
+
+
+def ensure_images(profile, mode):
+    from automation.images import verify_images
+
     controllers = Path("/sys/fs/cgroup/cgroup.controllers")
     if not controllers.is_file() or not {"cpu", "memory", "pids"} <= set(
         controllers.read_text().split()
     ):
         raise LabError("required cgroup v2 controllers unavailable")
-    verified = verify_images(selected)
+    verified = verify_images(image_plan(profile, mode))
     from automation.runtime import docker
 
     evidence = {}

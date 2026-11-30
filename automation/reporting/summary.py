@@ -2,7 +2,7 @@
 
 from collections import Counter
 
-from automation.reporting.results import BLOCKED, FAIL, INCONCLUSIVE, NOT_RUN, PASS, SKIPPED
+from automation.reporting.results import BLOCKED, FAIL, PASS, SKIPPED, aggregate
 
 
 def document(run_id, mode, profile, status, rows, acceptance, elapsed):
@@ -62,9 +62,19 @@ def release_states(rows, receipts, quality, native_review):
         blockers.append("native GitHub dependency review is unverified")
     for profile, states in rows.items():
         for key, status in states.items():
-            if status in {BLOCKED, NOT_RUN, INCONCLUSIVE} or status not in {PASS, SKIPPED}:
+            if status not in {PASS, SKIPPED}:
                 blockers.append(f"{profile} {key} {status}")
     for required in ("target-images",):
         if receipts.get(required) != PASS:
             blockers.append("verified target images, Trivy, SBOM and provenance required")
     return blockers
+
+
+def aggregate_acceptance(rows):
+    """Z03 applies to the whole release and only depends on other IDs."""
+    return aggregate(
+        status
+        for states in rows.values()
+        for key, status in states.items()
+        if key != "Z03" and status != SKIPPED
+    )

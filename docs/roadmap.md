@@ -56,3 +56,10 @@ Stage 11 evidence is tracked in the [central matrix](test-matrix.md).
 Before Stage 12, resolve the signed target package and private native review
 gates, verify owned smoke/full runtime acceptance and real scale, and close
 any remaining subscriber-path and expanded forwarding witness gaps.
+
+## Release candidate handoff
+
+Stage 12 consolidates the source candidate and operator workflow. The
+[Linux checklist](deployment/final-validation-checklist.md) and
+[limitation register](known-limitations.md) track remaining verification
+and partial coverage. Stage 12 is the final development stage.
