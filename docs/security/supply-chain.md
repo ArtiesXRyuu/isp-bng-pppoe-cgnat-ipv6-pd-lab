@@ -54,3 +54,9 @@ plan, runtime source fingerprints, Buildx provenance, Trivy and CycloneDX SBOM
 are covered by the existing release gate. The target image still requires the
 signed Ubuntu Snapshot and existing package-resolution gates. The private GitHub
 repository's native dependency-review status remains blocked in this environment.
+
+Stage 11 combines the existing pinned workflow checks with sanitized
+artifact export and a separately authorized trusted runner. Release
+evaluation requires clean, fresh, configuration-matched evidence and
+actual native GitHub dependency review. The static lock and hash fallback
+remains a separate source-level check.

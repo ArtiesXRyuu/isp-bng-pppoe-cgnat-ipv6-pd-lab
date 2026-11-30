@@ -217,3 +217,12 @@ and Grafana binaries with a synthetic snapshot and verifies API provisioning and
 absence handling. This demonstrates the monitoring chain rather than ISP event
 attribution. The owned full-profile target requires `PROFILE=full APPLY=1`.
 Record M01 through M05 individually with actual live source evidence.
+
+## Stage 11 evidence-based validation
+
+The [central matrix](test-matrix.md) covers F01–T05, including profile
+applicability, prerequisite blocks and partial witnesses. The central
+harness schedules the existing kernel suites serially and keeps setup,
+execution, evidence and cleanup outcomes independent. The new tests cover
+reporting integrity, privacy, timeout/ownership handling, scale inventory
+and subscriber capacity correlation.

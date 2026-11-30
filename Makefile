@@ -5,6 +5,13 @@ INVENTORY ?= topology/inventory.yml
 
 help:
 	@printf '%s\n' \
+	  'make validate  Run the nonprivileged codebase quality plan' \
+	  'make validate-userspace  Run explicitly provisioned reference suites' \
+	  'make validate-full PROFILE=full APPLY=1  Schedule isolated owned fixtures' \
+	  'make validate-scale SUBSCRIBERS=10|25|50|100 APPLY=1  Test single-BNG access tiers' \
+	  'make report RUN_ID=...  Verify and read a private run report' \
+	  'make release-check RUN_ID="..."  Evaluate matching signed-input and runtime evidence'
+	@printf '%s\n' \
 	  'make lint          Check Python style and formatting' \
 	  'make unit          Run Stage 01 tests' \
 	  'make generate      Validate and render generated/inventory.json' \
@@ -323,3 +330,32 @@ stop-monitoring:
 integration-monitoring:
 	@[ "$(APPLY)" = 1 ] && [ "$(PROFILE)" = full ] || { echo 'Monitoring integration requires PROFILE=full APPLY=1'; exit 2; }
 	ISP_MONITORING_FULL=1 ISP_MONITORING_EXERCISE="$(EXERCISE)" $(PYTHON) -m pytest tests/integration/test_monitoring.py -k '$(if $(filter 1,$(EXERCISE)),owned_full_exercise,owned_full_monitoring_readback)'
+
+.PHONY: validate validate-static validate-unit validate-userspace validate-build validate-service-config \
+        validate-smoke validate-full validate-security validate-resilience validate-performance validate-scale \
+        collect-evidence report check-test-matrix check-evidence check-ci release-check
+SUBSCRIBERS ?= 10
+RUN_ID ?=
+RETAIN_ON_FAILURE ?= 0
+
+validate validate-static validate-unit validate-userspace validate-build validate-service-config:
+	PYTHON="$(PYTHON)" scripts/validate.sh --mode "$(patsubst validate-%,%,$@)" --profile "$(PROFILE)" $(if $(filter 1,$(APPLY)),--apply)
+
+validate-smoke validate-full validate-security validate-resilience validate-performance validate-scale:
+	PYTHON="$(PYTHON)" scripts/validate.sh --mode "$(patsubst validate-%,%,$@)" --profile "$(if $(filter validate-scale,$@),full,$(PROFILE))" --subscribers "$(SUBSCRIBERS)" $(if $(filter 1,$(APPLY)),--apply) $(if $(filter 1,$(RETAIN_ON_FAILURE)),--retain-on-failure)
+
+collect-evidence check-evidence:
+	PYTHON="$(PYTHON)" scripts/collect-evidence.sh --run-id "$(RUN_ID)"
+
+report:
+	PYTHON="$(PYTHON)" scripts/report.sh --run-id "$(RUN_ID)"
+
+check-test-matrix:
+	$(PYTHON) -m automation.reporting.cli matrix
+
+check-ci:
+	$(PYTHON) -m automation.static_checks
+	$(PYTHON) -m automation.reporting.workflow
+
+release-check:
+	$(PYTHON) -m automation.reporting.cli release-check $(foreach run,$(RUN_ID),--run-id "$(run)")

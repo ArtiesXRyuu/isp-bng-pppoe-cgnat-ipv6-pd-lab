@@ -1,0 +1,191 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "run_id",
+    "mode",
+    "profile",
+    "status",
+    "seconds",
+    "test_counts",
+    "executed_tests",
+    "suites",
+    "acceptance",
+    "missing_acceptance"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "mode": {
+      "enum": [
+        "validate",
+        "unit",
+        "static",
+        "userspace",
+        "build",
+        "service-config",
+        "smoke",
+        "full",
+        "security",
+        "resilience",
+        "performance",
+        "scale",
+        "release-check"
+      ]
+    },
+    "profile": {
+      "enum": [
+        "smoke",
+        "full"
+      ]
+    },
+    "status": {
+      "enum": [
+        "PASS",
+        "FAIL",
+        "BLOCKED",
+        "SKIPPED",
+        "INCONCLUSIVE",
+        "NOT RUN"
+      ]
+    },
+    "seconds": {
+      "type": "number",
+      "minimum": 0
+    },
+    "test_counts": {
+      "type": "object",
+      "propertyNames": {
+        "enum": [
+          "PASS",
+          "FAIL",
+          "BLOCKED",
+          "SKIPPED",
+          "INCONCLUSIVE",
+          "NOT RUN"
+        ]
+      },
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "executed_tests": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "suites": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 128,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "exit",
+          "seconds",
+          "status",
+          "evidence",
+          "cleanup",
+          "reason",
+          "execution"
+        ],
+        "properties": {
+          "id": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,70}$",
+            "type": "string"
+          },
+          "exit": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "seconds": {
+            "type": "number",
+            "minimum": 0
+          },
+          "status": {
+            "enum": [
+              "PASS",
+              "FAIL",
+              "BLOCKED",
+              "SKIPPED",
+              "INCONCLUSIVE",
+              "NOT RUN"
+            ]
+          },
+          "evidence": {
+            "enum": [
+              "PASS",
+              "FAIL",
+              "BLOCKED",
+              "SKIPPED",
+              "INCONCLUSIVE",
+              "NOT RUN"
+            ]
+          },
+          "cleanup": {
+            "enum": [
+              "PASS",
+              "FAIL",
+              "BLOCKED",
+              "SKIPPED",
+              "INCONCLUSIVE",
+              "NOT RUN"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "execution": {
+            "enum": [
+              "PASS",
+              "FAIL",
+              "BLOCKED",
+              "SKIPPED",
+              "INCONCLUSIVE",
+              "NOT RUN"
+            ]
+          }
+        }
+      }
+    },
+    "acceptance": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[FCPLANVRSMT][0-9]{2}$"
+      },
+      "additionalProperties": {
+        "enum": [
+          "PASS",
+          "FAIL",
+          "BLOCKED",
+          "SKIPPED",
+          "INCONCLUSIVE",
+          "NOT RUN"
+        ]
+      },
+      "minProperties": 54,
+      "maxProperties": 54
+    },
+    "missing_acceptance": {
+      "type": "array",
+      "uniqueItems": true,
+      "maxItems": 54,
+      "items": {
+        "pattern": "^[FCPLANVRSMT][0-9]{2}$",
+        "type": "string"
+      }
+    }
+  }
+}

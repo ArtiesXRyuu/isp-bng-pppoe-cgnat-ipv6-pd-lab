@@ -1,0 +1,246 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "run_id",
+    "repository",
+    "commit",
+    "dirty",
+    "inventory_hash",
+    "configuration_hash",
+    "dependency_lock_hash",
+    "mapping_digests",
+    "profile",
+    "mode",
+    "status",
+    "started",
+    "finished",
+    "seconds",
+    "complete",
+    "commands",
+    "host",
+    "tools",
+    "images",
+    "acceptance_ids",
+    "artifacts"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "repository": {
+      "const": "ArtiesXRyuu/isp-bng-pppoe-cgnat-ipv6-pd-lab"
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "dirty": {
+      "type": "boolean"
+    },
+    "inventory_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "configuration_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "dependency_lock_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "mapping_digests": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "smoke",
+        "full"
+      ],
+      "properties": {
+        "smoke": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "full": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "profile": {
+      "enum": [
+        "smoke",
+        "full"
+      ]
+    },
+    "mode": {
+      "enum": [
+        "validate",
+        "unit",
+        "static",
+        "userspace",
+        "build",
+        "service-config",
+        "smoke",
+        "full",
+        "security",
+        "resilience",
+        "performance",
+        "scale",
+        "release-check"
+      ]
+    },
+    "status": {
+      "enum": [
+        "PASS",
+        "FAIL",
+        "BLOCKED",
+        "SKIPPED",
+        "INCONCLUSIVE",
+        "NOT RUN"
+      ]
+    },
+    "started": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "(Z|\\+00:00)$"
+    },
+    "finished": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "(Z|\\+00:00)$"
+    },
+    "seconds": {
+      "type": "number",
+      "minimum": 0
+    },
+    "complete": {
+      "const": true
+    },
+    "commands": {
+      "const": "commands.jsonl"
+    },
+    "host": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "system",
+        "release",
+        "arch",
+        "distribution"
+      ],
+      "properties": {
+        "system": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "release": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "arch": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "distribution": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      }
+    },
+    "tools": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      },
+      "maxProperties": 20
+    },
+    "images": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^isp-bng-lab/[a-z0-9-]+:stage02$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "digest"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          },
+          "digest": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "acceptance_ids": {
+      "type": "array",
+      "minItems": 54,
+      "maxItems": 54,
+      "items": {
+        "type": "string",
+        "pattern": "^[FCPLANVRSMT][0-9]{2}$"
+      },
+      "uniqueItems": true
+    },
+    "artifacts": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 2048,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "classification",
+          "size",
+          "sha256"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "classification": {
+            "enum": [
+              "operational",
+              "private"
+            ]
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 16777216
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    }
+  }
+}

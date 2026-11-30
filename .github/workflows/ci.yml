@@ -16,86 +16,38 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
-      - name: Scan checkout for secrets and check generated paths
-        shell: bash
-        run: |
-          set -euo pipefail
-          tmp="$(mktemp -d)"
-          trap 'rm -rf -- "$tmp"' EXIT
-          archive=gitleaks_8.30.1_linux_x64.tar.gz
-          curl --fail --silent --show-error --location --max-time 120 \
-            "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/$archive" \
-            --output "$tmp/$archive"
-          (
-            cd "$tmp"
-            printf '%s  %s\n' \
-              551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb \
-              "$archive" | sha256sum --check -
-            tar -xzf "$archive" gitleaks
-          )
-          "$tmp/gitleaks" dir --redact .
-          tracked="$(git ls-files -- generated artifacts ':(glob)clab-*/**')"
-          if [[ -n "$tracked" ]]; then
-            printf 'Generated paths tracked in Git:\n%s\n' "$tracked" >&2
-            exit 1
-          fi
       - name: Install pinned dependencies
         run: python -m pip install --require-hashes -r requirements-dev.txt
-      - name: Validate lock format
-        run: python -c 'import tomllib; tomllib.load(open("versions.lock", "rb"))'
-      - run: make lint PYTHON=python
-      - run: make unit PYTHON=python
-      - run: make check-config PYTHON=python
-      - name: Validate Stage 02 shell scripts, Dockerfile, workflow, and locks
-        run: python -m automation.static_checks
-      - name: Validate deterministic topology against Containerlab schema
-        run: make check-topology PYTHON=python
-      - name: Validate deterministic access plans and QinQ topology
-        run: make check-access PYTHON=python
-      - name: Validate deterministic, secret-free PPPoE configuration
-        run: make check-pppoe PYTHON=python
-      - name: Validate AAA rendering and SQL migrations
-        run: make check-aaa PYTHON=python
-      - name: Validate IPv4 routes and deterministic NAT policy
-        run: |
-          make check-cgnat check-ipv4-routes PYTHON=python
-          make cgnat-config PROFILE=smoke PYTHON=python
-          make cgnat-config PROFILE=full PYTHON=python
-      - name: Verify IPv6 PD policy and native routes
-        run: |
-          make check-ipv6 check-ipv6-routes PYTHON=python
-          make ipv6-config PROFILE=smoke PYTHON=python
-          make ipv6-config PROFILE=full PYTHON=python
-      - name: Validate Stage 08 routing, policy and QoS evidence
-        run: |
-          make check-bgp check-routing-policy check-qos PYTHON=python
-          make bgp-config PROFILE=smoke PYTHON=python
-          make bgp-config PROFILE=full PYTHON=python
-
-      - name: Validate observability contracts, dashboards and log schema
-        run: |
-          make check-monitoring check-metrics check-dashboards check-logging PYTHON=python
-          make monitoring-config PROFILE=smoke PYTHON=python
-          make monitoring-config PROFILE=full PYTHON=python
-      - name: Verify pinned Prometheus artifact and exercise alert rules
-        shell: bash
+      - name: Prepare exact tools
+        run: python -m automation.reporting.reference_tools "$RUNNER_TEMP/isp-reference"
+      - name: Validate code and record evidence
+        id: validate
         run: |
           set -euo pipefail
-          tmp="$(mktemp -d)"
-          trap 'rm -rf -- "$tmp"' EXIT
-          python - "$tmp" <<'PYCODE'
-          import sys
-          from pathlib import Path
-          from automation.images import download
-          from automation.observability import dependency
-          from automation.stage02 import load_lock
-
-          pin = dependency(load_lock()["runtime"]["monitoring"])
-          download(pin["prometheus_archive"], Path(sys.argv[1]) / "prometheus.tar.gz",
-                   pin["prometheus_sha256"])
-          PYCODE
-          tar -xzf "$tmp/prometheus.tar.gz" --strip-components=1 -C "$tmp" --wildcards '*/promtool'
-          make check-alerts PYTHON=python PROMTOOL="$tmp/promtool"
+          run_id="$(python -c 'import uuid; print(uuid.uuid4().hex)')"
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+          export GITLEAKS="$RUNNER_TEMP/isp-reference/gitleaks"
+          export PROMTOOL="$RUNNER_TEMP/isp-reference/prometheus-3.5.0.linux-amd64/promtool"
+          "$GITLEAKS" dir --redact .
+          tracked="$(git ls-files -- generated artifacts ':(glob)clab-*/**' ':!artifacts/.gitignore')"
+          [[ -z "$tracked" ]]
+          python -m automation.validation --mode static --run-id "$run_id"
+      - name: Gate sanitized upload
+        id: safe
+        if: always() && steps.validate.outputs.run_id != ''
+        env:
+          RUN_ID: ${{ steps.validate.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          python -m automation.reporting.cli share --run-id "$RUN_ID" --output "$RUNNER_TEMP/isp-safe"
+          "$RUNNER_TEMP/isp-reference/gitleaks" dir --redact "$RUNNER_TEMP/isp-safe"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.safe.outcome == 'success'
+        with:
+          name: isp-static-summary
+          path: ${{ runner.temp }}/isp-safe
+          retention-days: 7
+          if-no-files-found: error
 
   userspace-postgresql:
     runs-on: ubuntu-24.04
@@ -137,3 +89,40 @@ jobs:
           ISP_AAA_TEST_FREERADIUS: /usr/sbin/freeradius
           ISP_AAA_TEST_RADCLIENT: /usr/bin/radclient
         run: python -m pytest -s tests/integration/test_radius_userspace.py
+
+
+  userspace-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - name: Prepare exact upstream and Ubuntu signed reference inputs
+        run: |
+          set -euo pipefail
+          python -m pip install --require-hashes -r requirements-dev.txt
+          python -m automation.reporting.reference_tools "$RUNNER_TEMP/isp-reference" --grafana
+          sudo apt-get update
+          mkdir -p "$RUNNER_TEMP/isp-package-ref/usr/lib/x86_64-linux-gnu"
+          cd "$RUNNER_TEMP"
+          apt-get download frr iperf3
+          dpkg-deb -x ./frr_*.deb "$RUNNER_TEMP/isp-package-ref"
+          dpkg-deb -x ./iperf3_*.deb "$RUNNER_TEMP/isp-package-ref"
+          if command -v ldd >/dev/null; then
+            ldd "$RUNNER_TEMP/isp-package-ref/usr/lib/frr/bgpd" || true
+          fi
+          for package in libyang2 libiperf0 libcares2; do
+            apt-get download "$package"
+            dpkg-deb -x ./"${package}"_*.deb "$RUNNER_TEMP/isp-package-ref"
+          done
+      - name: Validate Accel source, FRR/iperf3 and Prometheus/Grafana userspace
+        env:
+          ISP_AAA_TEST_ACCEL_ARCHIVE: ${{ runner.temp }}/isp-reference/accel-ppp.tar.gz
+          ISP_MONITORING_REFERENCE: ${{ runner.temp }}/isp-reference
+          ISP_STAGE08_REFERENCE: ${{ runner.temp }}/isp-package-ref
+        run: |
+          python -m pytest -m userspace             tests/integration/test_accel_patch_userspace.py             tests/integration/test_stage08_reference.py             tests/integration/test_monitoring.py

@@ -158,6 +158,11 @@ def owned_network(plan, instance):
 def save_state(path, plan, inventory, image_ids, instance):
     from automation.aaa import database_storage
 
+    validation_run = os.environ.get("ISP_VALIDATION_RUN")
+    require(
+        validation_run is None or re.fullmatch(r"[0-9a-f]{32}", validation_run),
+        "invalid validation run",
+    )
     storage = database_storage(plan["profile"], instance)
     storage.mkdir(mode=0o700, parents=True)
     (storage / "postgres").mkdir(mode=0o711)
@@ -172,6 +177,7 @@ def save_state(path, plan, inventory, image_ids, instance):
                 "profile": plan["profile"],
                 "instance": instance,
                 "image_ids": image_ids,
+                **({"validation_run": validation_run} if validation_run else {}),
                 **({"cgnat": True} if plan.get("cgnat") else {}),
                 **({"bgp": True} if plan.get("bgp") else {}),
                 **({"monitoring": True} if plan.get("monitoring") else {}),
@@ -215,6 +221,10 @@ def remove_instance(path, plan, instance, clab_started):
             "foreign attachment on management network; refusing destroy",
         )
     if clab_started:
+        if (path / "stage11-scale.json").exists():
+            from automation.scale import cleanup_namespaces
+
+            cleanup_namespaces(path, instance)
         if plan.get("monitoring"):
             from automation.observability import DESTROYING, monitor_lock, stop
 
@@ -901,6 +911,16 @@ def handle_cgnat(path, plan, info, args):
 
 def deploy(path, plan, inventory):
     require(not path.exists(), "deployment record already exists; use healthcheck or destroy")
+    for sibling in (STATE_ROOT / "smoke", STATE_ROOT / "full"):
+        if sibling == path or not sibling.exists():
+            continue
+        if os.environ.get("ISP_VALIDATION_RUN"):
+            raise LabError("another profile is occupied; validation requires an isolated host")
+        try:
+            owner = json.loads((sibling / "instance.json").read_text())
+        except (OSError, ValueError):
+            continue
+        require(not owner.get("validation_run"), "a validation run owns the other profile")
     gate(load_lock(), "deploy")
     gate(load_lock(), "aaa")
     require(preflight(plan, probe=True), "preflight blocked deployment")
@@ -1203,6 +1223,21 @@ def main():
             require_root(args.action)
             docker_endpoint()
             path = STATE_ROOT / args.profile
+            validation_run = os.environ.get("ISP_VALIDATION_RUN")
+            if validation_run and args.action != "deploy" and path.exists():
+                _, owner = load_state(path, args.profile)
+                require(
+                    owner.get("validation_run") == validation_run,
+                    "validation refused a foreign deployment",
+                )
+                if args.action == "destroy" or args.action in monitoring_actions:
+                    require(
+                        args.instance in (None, owner["instance"]), "validation instance changed"
+                    )
+                    args.instance = owner["instance"]
+                if args.action == "destroy" and os.environ.get("ISP_VALIDATION_FAILED") == "1":
+                    print("Retaining the failed validation deployment.")
+                    return 0
             if args.action in monitoring_actions:
                 from automation.observability import handle
 
@@ -1220,9 +1255,23 @@ def main():
                 if args.action == "deploy":
                     deploy(path, plan, inventory)
                 elif args.action == "destroy":
+                    if validation_run and path.exists():
+                        _, owner = load_state(path, args.profile)
+                        require(
+                            owner.get("validation_run") == validation_run,
+                            "validation refused a foreign deployment",
+                        )
+                        require(
+                            args.instance == owner["instance"],
+                            "validation deployment changed before cleanup",
+                        )
                     explicit_destroy(path, plan, args.instance)
                 else:
                     saved_plan, info = load_state(path, args.profile)
+                    require(
+                        not validation_run or info.get("validation_run") == validation_run,
+                        "validation refused a foreign deployment",
+                    )
                     if args.action in mutations and (path / "resilience.json").exists():
                         from automation.resilience import load_record
 

@@ -117,3 +117,9 @@ existing pinned Python dependencies and the source nodes' existing psql, Accel,
 FRR, netfilter and iproute2 commands. NMS needs one core and a 768 MiB memory
 ceiling with up to 512 MiB of private tmpfs. Confirm cgroup v2, systemd timer,
 the pinned Containerlab resource settings, and standard target image gates.
+
+Stage 11 uses cgroup v2 CPU, memory and PID controllers, explicit rootful
+local Docker for runtime modes, and the existing pinned Containerlab,
+kernel, device and signed dependency requirements. The [runner guide](ci-runners.md)
+documents the manual trust boundary. Reference userspace binaries have
+separate prerequisites and do not satisfy target package gates.

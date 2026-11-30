@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "acceptance"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "acceptance": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[FCPLANVRSMT][0-9]{2}$"
+      },
+      "minProperties": 54,
+      "maxProperties": 54,
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "description",
+          "privileges",
+          "command",
+          "evidence",
+          "pass",
+          "fail",
+          "blocked",
+          "applicability",
+          "integrity",
+          "note",
+          "profile",
+          "environment",
+          "coverage",
+          "implementation",
+          "prerequisites",
+          "suites"
+        ],
+        "properties": {
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "privileges": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "command": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "pass": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "fail": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "blocked": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "applicability": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "integrity": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "note": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "profile": {
+            "enum": [
+              "smoke",
+              "full",
+              "both"
+            ]
+          },
+          "environment": {
+            "enum": [
+              "static",
+              "host",
+              "kernel",
+              "build",
+              "userspace"
+            ]
+          },
+          "coverage": {
+            "enum": [
+              "IMPLEMENTED",
+              "PARTIAL COVERAGE"
+            ]
+          },
+          "implementation": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "selector"
+            ],
+            "properties": {
+              "path": {
+                "pattern": "^(Makefile|(?:tests|automation)/[a-zA-Z0-9_./-]+)$",
+                "type": "string"
+              },
+              "selector": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              }
+            }
+          },
+          "prerequisites": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 12,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          },
+          "suites": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 16,
+            "items": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,70}$",
+              "type": "string"
+            },
+            "uniqueItems": true
+          }
+        }
+      }
+    }
+  }
+}

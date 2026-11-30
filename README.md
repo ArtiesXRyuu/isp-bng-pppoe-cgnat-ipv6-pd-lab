@@ -211,3 +211,11 @@ logging on the existing NMS-01 node. Use `make monitoring-config PROFILE=full`
 to render the configuration. The [monitoring operations guide](docs/operations/monitoring.md)
 covers activation, private access, health, and retention. Start with the
 [NOC runbooks](docs/operations/runbooks/index.md) when a lab alert fires.
+
+### Stage 11 validation
+
+Run `make validate` for the nonprivileged quality gate and
+`make validate-userspace` with the declared reference tools. The
+[validation guide](docs/operations/validation.md) covers owned runtime
+modes and evidence, while the [test matrix](docs/test-matrix.md) lists every
+acceptance group and partial witness.

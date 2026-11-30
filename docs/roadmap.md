@@ -51,3 +51,8 @@ Static rendering and userspace validation are tracked in
 target, resolve exact target package and release checks, and verify private
 native dependency review before Stage 11. The prior subscriber-path capacity
 and complete BNG container-loss limitations stay open.
+
+Stage 11 evidence is tracked in the [central matrix](test-matrix.md).
+Before Stage 12, resolve the signed target package and private native review
+gates, verify owned smoke/full runtime acceptance and real scale, and close
+any remaining subscriber-path and expanded forwarding witness gaps.

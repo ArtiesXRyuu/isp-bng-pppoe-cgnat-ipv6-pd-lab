@@ -1,0 +1,71 @@
+name: Owned ISP runtime validation
+
+on:
+  workflow_dispatch:
+    inputs:
+      approve:
+        description: Approve execution on an isolated private-repository runner
+        type: boolean
+        required: true
+        default: false
+      mode:
+        description: Validation mode
+        type: choice
+        required: true
+        options:
+          - smoke
+          - full
+          - security
+          - resilience
+          - performance
+          - scale
+      subscribers:
+        description: Maximum requested scale tier
+        type: choice
+        required: true
+        default: '10'
+        options: ['10', '25', '50', '100']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: owned-isp-runtime
+  cancel-in-progress: false
+
+jobs:
+  hosted-target-build:
+    if: github.event_name == 'workflow_dispatch' && github.event.repository.private && github.ref == 'refs/heads/main' && inputs.approve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --require-hashes -r requirements-dev.txt
+      - name: Run exact target build and release scan gates
+        run: make validate-build PYTHON=python APPLY=1
+
+  owned-kernel:
+    if: github.event_name == 'workflow_dispatch' && github.event.repository.private && github.repository == 'ArtiesXRyuu/isp-bng-pppoe-cgnat-ipv6-pd-lab' && github.ref == 'refs/heads/main' && vars.ENABLE_TRUSTED_ISP_RUNNER == 'true' && inputs.approve
+    runs-on: [self-hosted, linux, x64, isp-lab-isolated]
+    environment: isp-lab-approved
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Run owned validation with read-only and active preflight
+        env:
+          MODE: ${{ inputs.mode }}
+          SUBSCRIBERS: ${{ inputs.subscribers }}
+        run: |
+          set -euo pipefail
+          profile=full
+          [[ "$MODE" != smoke ]] || profile=smoke
+          .venv/bin/python -m pip install --require-hashes -r requirements-dev.txt
+          sudo --non-interactive .venv/bin/python -m automation.validation             --mode "$MODE" --profile "$profile" --subscribers "$SUBSCRIBERS" --apply
