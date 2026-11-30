@@ -13,6 +13,19 @@ dev = ["pytest==8.4.2", "ruff==0.13.3"]
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]
 pythonpath = ["."]
+addopts = "--strict-markers"
+markers = [
+    "unit: nonprivileged isolated unit test",
+    "userspace: integration without lab networking or elevated capabilities",
+    "smoke: applicable to the smoke deployment",
+    "full: applicable to the full deployment",
+    "integration: cross-component integration",
+    "security: security contract",
+    "resilience: scoped recovery or fault injection",
+    "performance: measured throughput or resource observation",
+    "scale: explicit subscriber-scale exercise",
+    "requires_kernel: requires an owned privileged lab",
+]
 
 [tool.ruff]
 target-version = "py312"

@@ -18,6 +18,7 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install --require-hashes -r requirements-dev.txt
       - run: make check-security check-session-policy check-resilience check-supply-chain PYTHON=python
+      - run: python -m automation.reporting.workflow
       - name: Static dependency pin and hash review
         run: |
           python -m automation.security_gate dependency-fallback

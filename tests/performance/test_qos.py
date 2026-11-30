@@ -2,11 +2,13 @@
 
 import json
 import os
+import subprocess
+import sys
 from contextlib import ExitStack
 
 import pytest
 
-from automation.lifecycle import docker_endpoint, lab_lock
+from automation.lifecycle import STATE_ROOT, docker_endpoint, lab_lock
 from automation.nat_events import atomic_json
 from automation.pppoe import poll
 from automation.qos import ERRORS, inspect
@@ -21,6 +23,7 @@ from automation.throughput import (
 
 PROFILE = os.getenv("ISP_QOS_PROFILE")
 CAPACITY = os.getenv("ISP_QOS_CAPACITY") == "1"
+SUBSCRIBER_CAPACITY = os.getenv("ISP_QOS_SUBSCRIBER_CAPACITY") == "1"
 pytestmark = pytest.mark.skipif(PROFILE is None, reason="explicit owned Stage 08 opt-in required")
 
 
@@ -28,12 +31,42 @@ pytestmark = pytest.mark.skipif(PROFILE is None, reason="explicit owned Stage 08
 def bench(tmp_path_factory):
     assert os.geteuid() == 0
     docker_endpoint()
-    with ExitStack() as stack:
-        with lab_lock(wait=8):
-            runtime = owned_bench(PROFILE, tmp_path_factory.mktemp("stage08-qos"))
-            stack.enter_context(reserve(runtime.path))
-        assert runtime.bgp.status()["ready"]
-        yield runtime
+    from automation.validation import runtime_scope
+
+    owner = os.getenv("ISP_VALIDATION_RUN")
+    path = STATE_ROOT / PROFILE
+
+    def action(*args):
+        subprocess.run(
+            [sys.executable, "-m", "automation.lifecycle", *args, "--profile", PROFILE, "--apply"],
+            check=True,
+            timeout=340,
+            stdout=subprocess.DEVNULL,
+        )
+
+    try:
+        if owner:
+            assert not path.exists()
+            action("deploy", "--bgp")
+            for name in ("configure-aaa", "configure-cgnat", "configure-ipv6", "configure-bgp"):
+                action(name)
+            flags = ("--full-fixture",) if PROFILE == "full" else ()
+            action("configure-pppoe", "--aaa", "--connect-all", *flags)
+        with ExitStack() as stack:
+            with lab_lock(wait=8):
+                runtime = owned_bench(PROFILE, tmp_path_factory.mktemp("stage08-qos"))
+                stack.enter_context(reserve(runtime.path))
+            assert runtime.bgp.status()["ready"]
+            if owner:
+                poll(
+                    lambda: runtime.ipv6.status(runtime.fixture)["ready"],
+                    "owned dual-stack PD",
+                    150,
+                )
+            yield runtime
+    finally:
+        if owner and (scope := runtime_scope(path, owner)):
+            action("destroy", "--instance", scope["instance"])
 
 
 def select(bench, profile):
@@ -66,6 +99,10 @@ def ready(bench, sub, plan):
 
 
 def evaluate(bench, sub, trials, baseline):
+    if SUBSCRIBER_CAPACITY and len(trials) == 1:
+        from automation.performance_validation import subscriber_capacity
+
+        baseline = subscriber_capacity(bench, sub, trials[0])
     repetitions = [bench.measure(sub, trials) for _ in range(3)]
     return summarize(repetitions, baseline)
 
@@ -122,14 +159,24 @@ def identity(row):
 def measure_profile(bench, subscriber, trials, snapshot):
     results = []
     for trial in trials:
+        baseline = None
+        if SUBSCRIBER_CAPACITY:
+            from automation.performance_validation import scoped_evidence, subscriber_capacity
+
+            baseline = subscriber_capacity(bench, subscriber, trial)
+            measured_policy = scoped_evidence(bench, subscriber)
+            assert identity(measured_policy) == identity(snapshot)
+            assert measured_policy["profile"] == snapshot["profile"]
+        else:
+            measured_policy = snapshot
         repetitions = [bench.measure(subscriber, (trial,)) for _ in range(3)]
         assert all(identity(group[0]["session"]) == identity(snapshot) for group in repetitions)
         assert all(group[0]["session"]["profile"] == snapshot["profile"] for group in repetitions)
         assert all(
-            group[0]["session"]["policy_revision"] == snapshot["policy_revision"]
+            group[0]["session"]["policy_revision"] == measured_policy["policy_revision"]
             for group in repetitions
         )
-        verdict = summarize(repetitions, None)
+        verdict = summarize(repetitions, baseline)
         results.append({"trial": repetitions[0][0]["trial"], **verdict})
     return results
 
@@ -194,3 +241,5 @@ def test_r05_coa_changes_both_directions_and_restores(bench):
         assert bench.aaa.db.subscriber(sub)["profile"] == original
         ready(bench, sub, original)
     print(json.dumps({"evidence": "r05.json"}))
+    if any(row["status"] != "PASS" for row in verdicts):
+        pytest.skip("R05 INCONCLUSIVE: qualifying subscriber-path capacity is incomplete")

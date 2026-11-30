@@ -569,3 +569,35 @@ required namespace capabilities and /dev/ppp. No target image, Trivy scan,
 image-specific SBOM or M01–M05 evidence was produced. Native GitHub dependency
 review remains blocked. The Stage 08 subscriber-path capacity and Stage 09
 complete BNG container-loss recovery limitations remain open.
+
+## Stage 11 — implementation checkpoint
+
+The branch started at verified Draft PR #12 merge
+`3213a81c18e2e2b530e4f959a31fecdb23578329` with 557 baseline unit tests.
+The existing Makefile, kernel fixtures and reference variables remain the
+authoritative protocol paths. The new strict pytest taxonomy, 54-entry matrix,
+central runner, explicit ownership reservation, bounded child process control,
+private evidence seals, hosted and trusted workflow separation, scale access
+fixture and elevated-rate subscriber witness are implemented.
+
+The first actual smoke preflight stopped safely with wrapper exit 2 and a
+structured BLOCKED result. Runtime and expanded end-to-end throughput remain
+unverified. Final regression, documentation and Git handoff follow this checkpoint.
+
+The final Stage 11 verification records 590 unit cases (557 retained and 33
+added) and 30 userspace cases, including actual Prometheus/Grafana and the
+producer-to-HTTP pipeline. Baseline topology, inventory, migration 001–010
+bytes, and both CGNAT hashes were compared with PR #12's merge. Actionlint
+initially rejected the dedicated label and passed after explicit custom-label
+configuration. Validation cleanup now binds the intended UUID and rechecks
+run ownership inside the lifecycle lock. Release evaluation reports a recorded
+quality failure as FAIL even when other acceptance evidence is missing.
+
+This managed host blocked smoke/full, security, resilience, performance and
+all four requested scale tiers before deployment. Preflight returned child
+exit 1 and harness exit 2. T04 is evidenced by actual detection and a sealed
+BLOCKED report. The target build/release scan is blocked on signed dependency
+plans. Ubuntu Snapshot returned HTTP 403, and native GitHub dependency review
+is unverified. Stage 11 adds an executable access and CGN scope for expanded
+tiers. Its native LAN and subscriber-host throughput coverage remains partial.
+R04/R05 still need live same-generation capacity for every required geometry.

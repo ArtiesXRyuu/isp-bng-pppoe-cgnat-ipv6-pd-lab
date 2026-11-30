@@ -299,7 +299,7 @@ def verify_provenance(directory, image_id, row, base_digest=None, grafana_digest
         )
 
 
-def release():
+def release(*, write=True):
     from automation.images import (
         GENERATED,
         METADATA,
@@ -313,7 +313,8 @@ def release():
 
     directory = GENERATED / "security"
     manifest = directory / "release-manifest.json"
-    manifest.unlink(missing_ok=True)
+    if write:
+        manifest.unlink(missing_ok=True)
     lock = load_lock()
     gate(lock, "release")
     metadata = json.loads(METADATA.read_text())
@@ -342,19 +343,19 @@ def release():
             scan = row["scan"]
             verify_scan(directory, image_id, scan, approved)
             checked[image_id] = scan
-    atomic_json(
-        manifest,
-        {
-            "created": datetime.now(UTC).isoformat(),
-            "status": "PASS",
-            "fingerprint": metadata["fingerprint"],
-            "source_pins": metadata["source_pins"],
-            "package_plans": metadata["package_plans"],
-            "images": images,
-            "unique_scans": checked,
-        },
-    )
-    print(f"Release evidence manifest stored in {manifest}")
+    evidence = {
+        "created": datetime.now(UTC).isoformat(),
+        "status": "PASS",
+        "fingerprint": metadata["fingerprint"],
+        "source_pins": metadata["source_pins"],
+        "package_plans": metadata["package_plans"],
+        "images": images,
+        "unique_scans": checked,
+    }
+    if write:
+        atomic_json(manifest, evidence)
+        print(f"Release evidence manifest stored in {manifest}")
+    return evidence
 
 
 def dependency_fallback(requirements, project):
@@ -392,12 +393,15 @@ def check_actions(workflows):
         events = data.get("on", data.get(True))
         require("pull_request_target" not in events, "privileged pull_request_target is forbidden")
         require(data.get("permissions") == {"contents": "read"}, "excess workflow permissions")
-        for job in data["jobs"].values():
+        for job_id, job in data["jobs"].items():
             require(
-                job.get("permissions", {"contents": "read"}) == {"contents": "read"}
-                and job.get("runs-on") == "ubuntu-24.04",
+                job.get("permissions", {"contents": "read"}) == {"contents": "read"},
                 "unexpected runner or job permissions",
             )
+            if job.get("runs-on") != "ubuntu-24.04":
+                from automation.reporting.workflow import check_trusted
+
+                check_trusted(path, events, job_id, job)
             for step in job["steps"]:
                 if "uses" in step:
                     require(

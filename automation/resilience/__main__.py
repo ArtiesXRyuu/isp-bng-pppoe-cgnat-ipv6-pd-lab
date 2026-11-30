@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import signal
 import sys
 from pathlib import Path
@@ -29,6 +30,11 @@ from automation.throughput import reserve
 
 def owned_controller(path, *, read_only=False):
     plan, info = load_state(path, "full")
+    validation_run = os.environ.get("ISP_VALIDATION_RUN")
+    require(
+        not validation_run or info.get("validation_run") == validation_run,
+        "validation refused a foreign resilience deployment",
+    )
     require(plan.get("bgp"), "resilience requires the owned full dual-stack BGP profile")
     rows = owned_containers(plan, info["instance"])
     require(rows.keys() == plan["nodes"].keys(), "owned resilience topology is incomplete")

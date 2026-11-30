@@ -1,0 +1,1229 @@
+version: 1
+acceptance:
+  F01:
+    description: Load the inventory and render twice in separate processes and directories
+    profile: both
+    environment: static
+    privileges: Unprivileged
+    implementation:
+      path: Makefile
+      selector: check-config
+    suites:
+    - determinism
+    command: make validate-static
+    prerequisites:
+    - Validated checkout and exact development tooling
+    evidence: commands.jsonl, summary.json and a sealed artifact manifest
+    pass: Required commands execute and all required evidence validates
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Reports distinguish execution from selection.
+  F02:
+    description: Reject invalid IPs, prefixes, duplicate nodes/interfaces/links/VLANs, wrong mappings,
+      invalid pools and assignments, capacity failures, and missing dependencies
+    profile: both
+    environment: static
+    privileges: Unprivileged
+    implementation:
+      path: tests/unit/test_inventory.py
+      selector: unit
+    suites:
+    - unit
+    command: make validate-static
+    prerequisites:
+    - Validated checkout and exact development tooling
+    evidence: commands.jsonl, summary.json and a sealed artifact manifest
+    pass: Required commands execute and all required evidence validates
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Reports distinguish execution from selection.
+  F03:
+    description: Inspect the source diff and combined tracked/unignored candidate set for secrets and
+      runtime files
+    profile: both
+    environment: static
+    privileges: Unprivileged
+    implementation:
+      path: Makefile
+      selector: check-ci
+    suites:
+    - secrets
+    command: make validate-static
+    prerequisites:
+    - Validated checkout and exact development tooling
+    evidence: commands.jsonl, summary.json and a sealed artifact manifest
+    pass: Required commands execute and all required evidence validates
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Reports distinguish execution from selection.
+  F04:
+    description: Run lint and unit targets
+    profile: both
+    environment: static
+    privileges: Unprivileged
+    implementation:
+      path: tests/unit
+      selector: unit
+    suites:
+    - lint
+    - unit
+    command: make validate-static
+    prerequisites:
+    - Validated checkout and exact development tooling
+    evidence: commands.jsonl, summary.json and a sealed artifact manifest
+    pass: Required commands execute and all required evidence validates
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Reports distinguish execution from selection.
+  C01:
+    description: Pinned images built and image IDs plus source digests recorded
+    profile: both
+    environment: build
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: automation/images.py
+      selector: validate-build
+    suites:
+    - target-images
+    command: make validate-build APPLY=1
+    prerequisites:
+    - Validated checkout and exact development tooling
+    evidence: commands.jsonl, summary.json and a sealed artifact manifest
+    pass: Required commands execute and all required evidence validates
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Reports distinguish execution from selection.
+  C02:
+    description: Containerlab inspect matches the chosen profile and all veth endpoints are UP
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_lifecycle.py
+      selector: test_smoke_lifecycle
+    suites:
+    - lifecycle
+    - full-lifecycle
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: PARTIAL COVERAGE
+    note: Existing lifecycle case verifies smoke. Added full lifecycle uses independent fixture.
+  C03:
+    description: Actual preflight detects and explains unavailable device, kernel features and capabilities.
+      Report simulated test results separately.
+    profile: both
+    environment: host
+    privileges: Unprivileged
+    implementation:
+      path: automation/runtime.py
+      selector: preflight
+    suites:
+    - preflight
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Validated checkout and exact development tooling
+    evidence: commands.jsonl, summary.json and a sealed artifact manifest
+    pass: Required commands execute and all required evidence validates
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Reports distinguish execution from selection.
+  C04:
+    description: Opt-in deployment, destruction and redeployment preserve an unrelated sentinel resource
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_lifecycle.py
+      selector: test_smoke_lifecycle
+    suites:
+    - lifecycle
+    - full-lifecycle
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: PARTIAL COVERAGE
+    note: The smoke lifecycle sentinel assertion exists. Full needs comparable sentinel/redeploy evidence.
+  C05:
+    description: Direct IPv4 and IPv6 routes and management drop counters provide separate isolation evidence
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_lifecycle.py
+      selector: test_smoke_lifecycle
+    suites:
+    - lifecycle
+    - full-lifecycle
+    - security
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: PARTIAL COVERAGE
+    note: Smoke isolation has route and counter witnesses. Full isolation also needs the security fixture.
+  L01:
+    description: JSON inspection of bridge protocol, ports, PVID, tagging, VLAN parents, ingress filters,
+      management separation and MTUs for both profiles
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_vlan.py
+      selector: test_vlan_profiles
+    suites:
+    - l2
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  L02:
+    description: Each selected ASW-01 subscriber has a forward PADI and reverse PADO capture with MAC
+      and Host-Uniq checks. Full tests the home and standby terminals separately.
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_vlan.py
+      selector: test_vlan_profiles
+    suites:
+    - l2
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  L03:
+    description: "Full-only S2002/C104\u2013106 forward and reverse captures, each with home and standby\
+      \ cases. Smoke marks L03 NOT RUN."
+    profile: full
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_vlan.py
+      selector: test_vlan_profiles
+    suites:
+    - l2
+    command: make validate-full PROFILE=full APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Full only; not applicable to smoke
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  L04:
+    description: Each CPE has cross-subscriber broadcast and unicast checks. Every customer and trunk
+      ingress has unique markers, source and guarded-port captures, drop deltas, and absent forbidden
+      egress. Full includes valid S/C pairs on the wrong access trunk.
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_vlan.py
+      selector: test_vlan_profiles
+    suites:
+    - l2
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  L05:
+    description: Per-circuit 1500-byte session-format payload in both directions, including both full-profile
+      BNG roles, and 1501-byte AF_PACKET rejection at the untagged source interface.
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_vlan.py
+      selector: test_vlan_profiles
+    suites:
+    - l2
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  P01:
+    description: Actual PADI/PADO/PADR/PADS across both directions of the subscriber path, exact circuit
+      tags and session context, and standby PADI without a reply
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_pppoe.py
+      selector: test_pppoe_runtime
+    suites:
+    - pppoe
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  P02:
+    description: Matching LCP and IPCP requests and ACKs in both directions, CHAP identifiers and directions,
+      and wire allocation matching the CLI and both interfaces
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_pppoe.py
+      selector: test_pppoe_runtime
+    suites:
+    - pppoe
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  P03:
+    description: CHAP denial for wrong password, unknown user and normal-policy suspension, invalid Service-Name
+      discovery, and a separate wrong-circuit admission observation with valid credentials and no duplicate
+      session
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_pppoe.py
+      selector: test_pppoe_runtime
+    suites:
+    - pppoe
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  P04:
+    description: Duplicate identity denial, graceful shutdown, LCP echo timeout, CPE and BNG daemon failure,
+      reconnect and scoped TCP/UDP/ICMP NAT cleanup
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_pppoe.py
+      selector: test_pppoe_runtime
+    suites:
+    - pppoe
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  P05:
+    description: Unique concurrent allocations, IPv4 DF boundary, both MSS directions, unchanged smaller
+      MSS, peer-only NAT and cross-subscriber isolation
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_pppoe.py
+      selector: test_pppoe_runtime
+    suites:
+    - pppoe
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  A01:
+    description: Signed radclient smoke response and actual PPPoE, CHAP, SQL profile and circuit, IPCP
+      and Accounting-Start correlation
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_radius.py
+      selector: test_radius_runtime
+    suites:
+    - aaa
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  A02:
+    description: Real reject/discard evidence for incorrect credentials, account, circuit, NAS or secret,
+      and verified absence of PPP admission during dependency loss
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_radius.py
+      selector: test_radius_runtime
+    suites:
+    - aaa
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  A03:
+    description: Real Start, Interim-Update and Stop with UTC session identity and bidirectional counters
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_accounting.py
+      selector: test_accounting_runtime
+    suites:
+    - accounting
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  A04:
+    description: Database and FreeRADIUS restart, preserved session and provisioned records, idempotent
+      migrations and seed, and blocked SQL access
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_radius.py
+      selector: test_radius_runtime
+    suites:
+    - aaa
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  A05:
+    description: CoA and Disconnect outcomes, NAS shaper checks, post-CoA traffic, CPE cleanup and Accounting-Stop
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_coa.py
+      selector: test_coa_runtime
+    suites:
+    - coa
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  N01:
+    description: LAN and PPP captures correlate actual IPCP translation and the return path
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_cgnat.py
+      selector: test_n01_n02_n03
+    suites:
+    - cgnat
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  N02:
+    description: Both smoke circuits, and both BNG paths in full, agree across TCP/UDP echo, port map,
+      conntrack and captures
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_cgnat.py
+      selector: test_n01_n02_n03
+    suites:
+    - cgnat
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  N03:
+    description: End-to-end TCP/UDP/ICMP, return routing and DF 1464/1465 boundary
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_cgnat.py
+      selector: test_n01_n02_n03
+    suites:
+    - cgnat
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  N04:
+    description: Measured deny counters and packet captures, exhaustion and cleanup/reuse fault cases
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_cgnat.py
+      selector: test_n04_egress_isolation_and_stale_revoke
+    suites:
+    - cgnat
+    - exhaustion
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  N05:
+    description: Actual flow events, Accounting-Start and Stop, and a Class-matched read-only trace
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_cgnat.py
+      selector: test_n05_accounting_start_flow_stop_and_lookup
+    suites:
+    - cgnat
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  V01:
+    description: Both directions of IPv6CP plus actual IA_PD Solicit/Advertise/Request/Reply
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_ipv6_pd.py
+      selector: test_v01_real_ppp_ipv6cp_and_dhcpv6_exchange
+    suites:
+    - pd
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  V02:
+    description: Unique /56s, correct LAN /64, HOST DAD/SLAAC, and installed RA default
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_ipv6_pd.py
+      selector: test_v02_prefix_uniqueness_slaac_and_normal_suspension
+    suites:
+    - pd
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  V03:
+    description: Native HOST TCP/UDP/ICMP, RDNSS/AAAA, unchanged source, and PMTU
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_dual_stack.py
+      selector: test_v03_actual_native_ipv6_service_and_pmtu
+    suites:
+    - dual-stack
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  V04:
+    description: Observed Renew and Rebind, deprecation, reconnection and route cleanup
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_ipv6_pd.py
+      selector: test_v04_actual_renew_rebind_and_process_recovery
+    suites:
+    - pd
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  V05:
+    description: Concurrent IPv4 NAT444 and native IPv6, scoped policy counters and forbidden-egress captures
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_dual_stack.py
+      selector: test_v05_concurrent_ipv4_and_ipv6_with_wrong_prefix_denial
+    suites:
+    - dual-stack
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  R01:
+    description: Dual eBGP transport sessions, exact policy, Zebra and kernel paths, IPv4 NAT444 and source-preserving
+      IPv6
+    profile: full
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_bgp.py
+      selector: test_r01_live_bgp_ribs_fibs_and_owned_host_forwarding
+    suites:
+    - bgp
+    command: make validate-full PROFILE=full APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Full only; not applicable to smoke
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  R02:
+    description: Locally originated forbidden routes, export suppression, received BGP UPDATE and absent
+      forbidden RIB/FIB routes
+    profile: full
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_bgp.py
+      selector: test_r02_actual_origin_and_rejection
+    suites:
+    - bgp
+    command: make validate-full PROFILE=full APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Full only; not applicable to smoke
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  R03:
+    description: Owned transit down/up, withdrawal, no static fallback, isolation, restored service and
+      measured elapsed convergence
+    profile: full
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_bgp.py
+      selector: test_r03_link_withdrawal_and_actual_recovery
+    suites:
+    - bgp
+    command: make validate-full PROFILE=full APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Full only; not applicable to smoke
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  R04:
+    description: Three repetitions per benchmark scenario, correct tc, capacity baseline, all plans and
+      dual-stack aggregate rate
+    profile: full
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/performance/test_qos.py
+      selector: test_r04_rate_matrix_and_aggregate_qos
+    suites:
+    - performance
+    command: make validate-full PROFILE=full APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Full only; not applicable to smoke
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: PARTIAL COVERAGE
+    note: The elevated-plan fixture can qualify single-family lower tiers. Highest-tier headroom and exact
+      concurrent dual-stack capacity still require a qualifying elevated policy.
+  R05:
+    description: Authenticated upgrade and downgrade, verified SQL/NAS/tc state, measured rates and original-plan
+      restoration
+    profile: full
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/performance/test_qos.py
+      selector: test_r05_coa_changes_both_directions_and_restores
+    suites:
+    - performance
+    command: make validate-full PROFILE=full APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Full only; not applicable to smoke
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: PARTIAL COVERAGE
+    note: Same-generation elevated-plan capacity is needed for each up/down trial and restore path.
+  S01:
+    description: Owned subscriber isolation and service drop counters, together with wire evidence of
+      forbidden delivery
+    profile: full
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/security/test_security_runtime.py
+      selector: test_s01_ordinary_hosts_cannot_forward_to_another_subscriber
+    suites:
+    - security
+    command: make validate-full PROFILE=full APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Full only; not applicable to smoke
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  S02:
+    description: Positive dual-stack traffic, scope-bound accounting and tc, IPv6 ND, SLAAC, PD and PMTU
+    profile: full
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/security/test_security_runtime.py
+      selector: test_s02_normal_dual_stack_delivery_and_session_evidence
+    suites:
+    - security
+    command: make validate-full PROFILE=full APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Full only; not applicable to smoke
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  S03:
+    description: Verified BNG-01 worker closure, BNG-02 reconnect, new Class/pools and correlated HTTP
+      timing
+    profile: full
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/resilience/test_bng_reconnect.py
+      selector: test_s03_s04_reconnect_and_failback
+    suites:
+    - resilience
+    command: make validate-resilience PROFILE=full APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Full only; not applicable to smoke
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  S04:
+    description: Explicit failback, exclusive ownership, retired-state cleanup and suspended-subscriber
+      exclusion
+    profile: full
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/resilience/test_bng_reconnect.py
+      selector: test_s03_s04_reconnect_and_failback
+    suites:
+    - resilience
+    command: make validate-resilience PROFILE=full APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Full only; not applicable to smoke
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  S05:
+    description: Per-image Trivy and SBOM, provenance, secret scanning, pinned workflows and actual runtime
+      privileges
+    profile: full
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/security/test_security_runtime.py
+      selector: test_s05_runtime_privilege_inventory
+    suites:
+    - security
+    - target-images
+    command: make validate-full PROFILE=full APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Full only; not applicable to smoke
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: PARTIAL COVERAGE
+    note: Actual image scans, release provenance and runtime privilege assertions are separate witnesses.
+  M01:
+    description: Exact live scrape inventory, CLI/SQL agreement and bounded source failure
+    profile: full
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_monitoring.py
+      selector: test_owned_full_exercise_session_and_alert
+    suites:
+    - monitoring
+    command: make validate-full PROFILE=full APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Full only; not applicable to smoke
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: PARTIAL COVERAGE
+    note: Actual full scrape and source readback exists; real failure-isolation evidence still needs to
+      be reviewed.
+  M02:
+    description: Actual PPP reconnect with packet-derived accounting and unique evidence
+    profile: full
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_monitoring.py
+      selector: test_owned_full_exercise_session_and_alert
+    suites:
+    - monitoring
+    command: make validate-full PROFILE=full APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Full only; not applicable to smoke
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  M03:
+    description: Live owned fault, timed alert firing and controlled resolution
+    profile: full
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_monitoring.py
+      selector: test_owned_full_exercise_session_and_alert
+    suites:
+    - monitoring
+    command: make validate-full PROFILE=full APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Full only; not applicable to smoke
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  M04:
+    description: Grafana provisioning, actual PromQL and loopback privilege witnesses
+    profile: full
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_monitoring.py
+      selector: test_owned_full_exercise_session_and_alert
+    suites:
+    - monitoring
+    command: make validate-full PROFILE=full APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Full only; not applicable to smoke
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  M05:
+    description: Live session, NAT and delegated prefix correlation with private lookup and operational
+      evidence
+    profile: full
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_monitoring.py
+      selector: test_owned_full_exercise_nat_pd_and_operational_evidence
+    suites:
+    - monitoring
+    command: make validate-full PROFILE=full APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Full only; not applicable to smoke
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: PARTIAL COVERAGE
+    note: Owned end-to-end test requires a realized session, conntrack seal, PD and clean evidence.
+  T01:
+    description: Unit and deterministic validation
+    profile: both
+    environment: static
+    privileges: Unprivileged
+    implementation:
+      path: tests/unit
+      selector: check-test-matrix
+    suites:
+    - determinism
+    - unit
+    - matrix
+    command: make validate-static
+    prerequisites:
+    - Validated checkout and exact development tooling
+    evidence: commands.jsonl, summary.json and a sealed artifact manifest
+    pass: Required commands execute and all required evidence validates
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Reports distinguish execution from selection.
+  T02:
+    description: Owned smoke and full validation
+    profile: both
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/integration/test_lifecycle.py
+      selector: test_smoke_lifecycle
+    suites:
+    - lifecycle
+    - full-lifecycle
+    command: make validate-full PROFILE=full APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: PARTIAL COVERAGE
+    note: Every applicable profile witness and independent cleanup must be verified.
+  T03:
+    description: Owned fault injection and recovery
+    profile: full
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/resilience/test_bng_reconnect.py
+      selector: test_s03_s04_reconnect_and_failback
+    suites:
+    - security
+    - resilience
+    - bgp
+    command: make validate-resilience PROFILE=full APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Full only; not applicable to smoke
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Runtime criteria require actual owned-network execution.
+  T04:
+    description: Missing runtime requirement handling
+    profile: both
+    environment: host
+    privileges: Unprivileged
+    implementation:
+      path: automation/validation.py
+      selector: validate-smoke
+    suites:
+    - preflight
+    command: make validate-smoke PROFILE=smoke APPLY=1
+    prerequisites:
+    - Validated checkout and exact development tooling
+    evidence: commands.jsonl, summary.json and a sealed artifact manifest
+    pass: Required commands execute and all required evidence validates
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Both profiles
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: IMPLEMENTED
+    note: Reports distinguish execution from selection.
+  T05:
+    description: Measured 10/25/50/100 subscriber scale evidence
+    profile: full
+    environment: kernel
+    privileges: Explicit rootful isolated operation
+    implementation:
+      path: tests/performance/test_scale.py
+      selector: test_scale_runtime
+    suites:
+    - scale-10
+    - scale-25
+    - scale-50
+    - scale-100
+    command: make validate-scale SUBSCRIBERS=10 APPLY=1
+    prerequisites:
+    - Signed target dependencies and verified images
+    - Empty owned runtime scope
+    evidence: private/pytest-<suite>/ and sanitized suite JUnit plus cleanup evidence
+    pass: All scoped assertions, required artifacts and isolated cleanup succeed
+    fail: Assertion failure, wrong scope, corrupt evidence or failed cleanup
+    blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
+    applicability: Full only; not applicable to smoke
+    integrity: Exact revision and configuration, private originals and verified SHA-256
+    coverage: PARTIAL COVERAGE
+    note: Real PPPoE scale attachment measures access; full PD, NAT and production reconciliation only
+      qualify when their witnesses are present.

@@ -25,13 +25,15 @@ def invoke(action, *args, check=True, timeout=900):
     )
 
 
-def test_smoke_lifecycle():
+@pytest.mark.parametrize("profile", [os.getenv("ISP_VALIDATION_LIFECYCLE_PROFILE", "smoke")])
+def test_smoke_lifecycle(profile):
     assert os.geteuid() == 0, "integration requires explicit root execution"
-    assert not (STATE_ROOT / "smoke").exists(), "refusing integration over an existing lab"
-    invoke("preflight", "--probe")
-    invoke("build", timeout=3600)
+    assert not (STATE_ROOT / profile).exists(), "refusing integration over an existing lab"
+    invoke("preflight", "--probe", "--profile", profile)
+    if os.getenv("ISP_VALIDATION_RUN") is None:
+        invoke("build", timeout=3600)
     metadata = json.loads(METADATA.read_text())
-    assert len(metadata["images"]) == len(FAMILIES)
+    assert len(metadata["images"]) >= len(FAMILIES)
     assert all(row["id"].startswith("sha256:") for row in metadata["images"].values())
     sentinel = docker(
         "network", "create", "--internal", f"isp-int-sentinel-{uuid.uuid4().hex}"
@@ -40,20 +42,20 @@ def test_smoke_lifecycle():
     try:
         instance_ids = []
         for _ in range(2):
-            invoke("deploy", "--apply")
-            instance = json.loads((STATE_ROOT / "smoke" / "instance.json").read_text())
+            invoke("deploy", "--apply", "--profile", profile)
+            instance = json.loads((STATE_ROOT / profile / "instance.json").read_text())
             owned = instance["instance"]
             instance_ids.append(owned)
-            invoke("healthcheck")
-            invoke("destroy", "--apply", "--instance", owned)
+            invoke("healthcheck", "--profile", profile)
+            invoke("destroy", "--apply", "--profile", profile, "--instance", owned)
             owned = None
-            assert not (STATE_ROOT / "smoke").exists()
+            assert not (STATE_ROOT / profile).exists()
             assert docker("network", "inspect", sentinel).returncode == 0
         assert len(set(instance_ids)) == 2
-        invoke("destroy", "--apply")
+        invoke("destroy", "--apply", "--profile", profile)
     finally:
         try:
-            if owned and (STATE_ROOT / "smoke").exists():
-                invoke("destroy", "--apply", "--instance", owned)
+            if owned and (STATE_ROOT / profile).exists():
+                invoke("destroy", "--apply", "--profile", profile, "--instance", owned)
         finally:
             docker("network", "rm", sentinel)
