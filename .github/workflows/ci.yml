@@ -106,18 +106,25 @@ jobs:
           set -euo pipefail
           python -m pip install --require-hashes -r requirements-dev.txt
           python -m automation.reporting.reference_tools "$RUNNER_TEMP/isp-reference" --grafana
-          sudo apt-get update
-          mkdir -p "$RUNNER_TEMP/isp-package-ref/usr/lib/x86_64-linux-gnu"
-          cd "$RUNNER_TEMP"
-          apt-get download frr iperf3
-          dpkg-deb -x ./frr_*.deb "$RUNNER_TEMP/isp-package-ref"
-          dpkg-deb -x ./iperf3_*.deb "$RUNNER_TEMP/isp-package-ref"
-          if command -v ldd >/dev/null; then
-            ldd "$RUNNER_TEMP/isp-package-ref/usr/lib/frr/bgpd" || true
-          fi
-          for package in libyang2 libiperf0 libcares2; do
-            apt-get download "$package"
-            dpkg-deb -x ./"${package}"_*.deb "$RUNNER_TEMP/isp-package-ref"
+          sudo apt-get update --error-on=any
+          archives="$(mktemp -d "$RUNNER_TEMP/isp-debs.XXXXXX")"
+          chmod 0755 "$archives"
+          reference="$RUNNER_TEMP/isp-package-ref"
+          mkdir -p "$reference"
+          # Resolve required dependencies against the runner's signed Noble indexes.
+          # Download and extract them without installing packages or starting daemons.
+          sudo apt-get --yes --download-only --reinstall --no-install-recommends \
+            --no-remove --no-allow-unauthenticated -o "Dir::Cache::archives=$archives" \
+            install frr iperf3
+          for package in "$archives"/*.deb; do
+            dpkg-deb --extract "$package" "$reference"
+          done
+          libs="$reference/usr/lib/x86_64-linux-gnu"
+          test -r "$libs/frr/libfrr.so.0"
+          for executable in "$reference/usr/lib/frr/bgpd" "$reference/usr/bin/iperf3"; do
+            dependencies="$(LD_LIBRARY_PATH="$libs:$libs/frr" ldd "$executable")"
+            printf '%s\n' "$executable" "$dependencies"
+            [[ "$dependencies" != *'not found'* ]]
           done
       - name: Validate Accel source, FRR/iperf3 and Prometheus/Grafana userspace
         env:
@@ -125,4 +132,7 @@ jobs:
           ISP_MONITORING_REFERENCE: ${{ runner.temp }}/isp-reference
           ISP_STAGE08_REFERENCE: ${{ runner.temp }}/isp-package-ref
         run: |
-          python -m pytest -m userspace             tests/integration/test_accel_patch_userspace.py             tests/integration/test_stage08_reference.py             tests/integration/test_monitoring.py
+          python -m pytest -m userspace \
+            tests/integration/test_accel_patch_userspace.py \
+            tests/integration/test_stage08_reference.py \
+            tests/integration/test_monitoring.py
