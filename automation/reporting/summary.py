@@ -2,7 +2,7 @@
 
 from collections import Counter
 
-from automation.reporting.results import BLOCKED, INCONCLUSIVE, NOT_RUN, PASS, SKIPPED
+from automation.reporting.results import BLOCKED, FAIL, INCONCLUSIVE, NOT_RUN, PASS, SKIPPED
 
 
 def document(run_id, mode, profile, status, rows, acceptance, elapsed):
@@ -54,7 +54,9 @@ def markdown(summary, revision, dirty):
 
 def release_states(rows, receipts, quality, native_review):
     blockers = []
-    if quality != PASS:
+    if quality == FAIL:
+        blockers.append("recorded codebase quality check failed")
+    elif quality != PASS:
         blockers.append("clean, matching codebase quality evidence required")
     if not native_review:
         blockers.append("native GitHub dependency review is unverified")

@@ -76,7 +76,9 @@ def release(run_ids):
                 if key in record:
                     raise ValueError("duplicate or conflicting suite evidence")
                 record[key] = status
-        quality[info["mode"]] = report["status"]
+        mode = info["mode"]
+        previous = quality.get(mode)
+        quality[mode] = results.aggregate((previous, report["status"]))
         if info["mode"] == "build" and report["status"] == results.PASS:
             build_witness = json.loads(manifest.read_entry(root, "private/target-release.json"))
         elif info["images"]:
@@ -121,23 +123,34 @@ def release(run_ids):
             for key, state in states.items():
                 if state == results.PASS and catalogue[key]["environment"] == "kernel":
                     states[key] = results.BLOCKED
-    core = (
-        results.PASS
-        if quality.get("userspace") == results.PASS
-        and any(quality.get(name) == results.PASS for name in ("validate", "static"))
-        else results.BLOCKED
-    )
+    quality_inputs = {quality.get(name) for name in ("validate", "static", "userspace", "unit")}
+    if results.FAIL in quality_inputs:
+        core = results.FAIL
+    elif quality.get("userspace") == results.PASS and any(
+        quality.get(name) == results.PASS for name in ("validate", "static")
+    ):
+        core = results.PASS
+    else:
+        core = results.BLOCKED
     blockers = summary.release_states(
         verdicts, explicit, core, current_native_review(current["commit"])
     )
+    if (
+        core == results.FAIL
+        or explicit.get("target-images") == results.FAIL
+        or any(results.FAIL in states.values() for states in verdicts.values())
+    ):
+        status = results.FAIL
+    else:
+        status = results.BLOCKED if blockers else results.PASS
     data = {
-        "status": results.BLOCKED if blockers else results.PASS,
+        "status": status,
         "quality": core,
         "acceptance": verdicts,
         "blockers": blockers,
     }
     print(json.dumps(data, indent=2))
-    return 2 if blockers else 0
+    return results.EXIT_CODES[status]
 
 
 def main():

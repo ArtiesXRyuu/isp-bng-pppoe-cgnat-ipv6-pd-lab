@@ -334,6 +334,36 @@ def test_release_rejects_dirty_before_consulting_remote(tmp_path, monkeypatch, c
     assert json.loads(capsys.readouterr().out)["status"] == results.BLOCKED
 
 
+def test_release_preserves_actual_quality_failure(monkeypatch, capsys):
+    from datetime import UTC, datetime
+
+    from automation.reporting import cli
+
+    identity = {
+        "dirty": False,
+        "commit": "a" * 40,
+        "configuration_hash": "b" * 64,
+        "dependency_lock_hash": "c" * 64,
+    }
+    record = {
+        **identity,
+        "finished": datetime.now(UTC).isoformat(),
+        "mode": "static",
+        "profile": "smoke",
+        "images": {},
+    }
+    report = {"status": results.FAIL, "suites": [{"id": "lint", "status": results.FAIL}]}
+    monkeypatch.setattr(validation, "fingerprint", lambda: identity)
+    monkeypatch.setattr(manifest, "open_run", lambda _, run_id: run_id)
+    monkeypatch.setattr(manifest, "verify", lambda _: (record, report))
+    monkeypatch.setattr(cli, "current_native_review", lambda _: False)
+
+    assert cli.release(["failed-static"]) == 1
+    decision = json.loads(capsys.readouterr().out)
+    assert decision["status"] == decision["quality"] == results.FAIL
+    assert "recorded codebase quality check failed" in decision["blockers"]
+
+
 def test_scale_seed_contract_checks_exact_canonical_and_temporary_accounts(monkeypatch):
     from types import SimpleNamespace
 
