@@ -67,5 +67,8 @@ jobs:
           set -euo pipefail
           profile=full
           [[ "$MODE" != smoke ]] || profile=smoke
+          python3.12 -m venv .venv
           .venv/bin/python -m pip install --require-hashes -r requirements-dev.txt
-          sudo --non-interactive .venv/bin/python -m automation.validation             --mode "$MODE" --profile "$profile" --subscribers "$SUBSCRIBERS" --apply
+          sudo --non-interactive env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory \
+            "GIT_CONFIG_VALUE_0=$GITHUB_WORKSPACE" .venv/bin/python -m automation.validation \
+            --mode "$MODE" --profile "$profile" --subscribers "$SUBSCRIBERS" --apply

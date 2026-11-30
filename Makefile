@@ -13,7 +13,7 @@ help:
 	  'make release-check RUN_ID="..."  Evaluate matching signed-input and runtime evidence'
 	@printf '%s\n' \
 	  'make lint          Check Python style and formatting' \
-	  'make unit          Run Stage 01 tests' \
+	  'make unit          Run all unit tests' \
 	  'make generate      Validate and render generated/inventory.json' \
 	  'make check-config  Validate inventory and compare two independent renders' \
 	  'make topology PROFILE=smoke|full  Render Containerlab YAML' \
@@ -22,7 +22,8 @@ help:
 	  'make bootstrap [APPLY=1]  Plan or explicitly install host prerequisites' \
 	  'make resolve-dependencies [APPLY=1]  Verify snapshot and prepare or atomically apply the lock' \
 	  'make build [SCAN=1]  Build pinned images and optionally scan them' \
-	  'make deploy PROFILE=smoke|full APPLY=1  Start a lab on an isolated host' \
+	  'make deploy PROFILE=smoke|full APPLY=1  Start the baseline topology and access' \
+	  'make up PROFILE=smoke|full APPLY=1  Start the complete broadband service' \
 	  'make healthcheck PROFILE=smoke|full  Verify baseline connectivity and isolation' \
 	  'make destroy PROFILE=smoke|full APPLY=1  Remove the owned deployment' \
 	  'make integration APPLY=1  Run opt-in smoke redeployment on an isolated host' \
@@ -58,7 +59,7 @@ check-config:
 	  cd "$$tmp"; \
 	  sha256sum first.json second.json
 
-.PHONY: topology check-topology preflight bootstrap build deploy healthcheck destroy integration
+.PHONY: topology check-topology preflight bootstrap build deploy up down healthcheck destroy integration
 
 PROFILE ?= smoke
 APPLY ?= 0
@@ -68,6 +69,7 @@ CGNAT ?= 0
 IPV6 ?= 0
 MONITORING ?= 0
 EXERCISE ?= 0
+INSTANCE ?=
 PROMTOOL ?= promtool
 
 topology:
@@ -91,8 +93,15 @@ deploy:
 healthcheck:
 	PYTHON="$(PYTHON)" scripts/healthcheck.sh --profile "$(PROFILE)"
 
+up:
+	$(PYTHON) -m automation.services --profile "$(PROFILE)" $(if $(filter 1,$(APPLY)),--apply) $(if $(filter 1,$(MONITORING)),--monitoring)
+
+down:
+	@[ -n "$(INSTANCE)" ] || { echo 'down requires the owned INSTANCE UUID' >&2; exit 2; }
+	$(MAKE) destroy
+
 destroy:
-	PYTHON="$(PYTHON)" scripts/destroy.sh --profile "$(PROFILE)" $(if $(filter 1,$(APPLY)),--apply)
+	PYTHON="$(PYTHON)" scripts/destroy.sh --profile "$(PROFILE)" $(if $(filter 1,$(APPLY)),--apply) $(if $(INSTANCE),--instance "$(INSTANCE)")
 
 integration:
 	@[ "$(APPLY)" = 1 ] || { echo 'Integration requires APPLY=1 on an authorized isolated host' >&2; exit 2; }
@@ -336,6 +345,7 @@ integration-monitoring:
         collect-evidence report check-test-matrix check-evidence check-ci release-check
 SUBSCRIBERS ?= 10
 RUN_ID ?=
+RELEASE_OUTPUT ?=
 RETAIN_ON_FAILURE ?= 0
 
 validate validate-static validate-unit validate-userspace validate-build validate-service-config:
@@ -358,4 +368,11 @@ check-ci:
 	$(PYTHON) -m automation.reporting.workflow
 
 release-check:
-	$(PYTHON) -m automation.reporting.cli release-check $(foreach run,$(RUN_ID),--run-id "$(run)")
+	$(PYTHON) -m automation.reporting.cli release-check $(foreach run,$(RUN_ID),--run-id "$(run)") $(if $(RELEASE_OUTPUT),--output "$(RELEASE_OUTPUT)")
+
+.PHONY: release-manifest check-release
+release-manifest:
+	$(PYTHON) -m automation.release_candidate generate
+
+check-release:
+	$(PYTHON) -m automation.release_candidate verify

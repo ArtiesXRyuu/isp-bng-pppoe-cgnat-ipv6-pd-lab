@@ -38,3 +38,17 @@ recovery journal. Do not publish diagnostic captures or raw PPP/RADIUS
 traffic. The synthetic CHAP credential limitation remains. The repository
 does not claim encrypted RADIUS transport or DAE Message-Authenticator
 support from the pinned NAS.
+
+## Private source and optional registry reads
+
+Authenticate GitHub CLI with `gh auth login` or use a repository-authorized
+SSH key and the SSH clone URL. A fine-grained token for read-only checkout
+needs Contents read to this repository. Request Actions or Pull requests
+read access only when checking those records. Keep credentials out of clone
+URLs, arguments, shell history and reports.
+
+The candidate builds images locally. For authorized reads from an existing
+private GHCR registry, use an approved credential helper or supply the
+secret via standard input to `docker login ghcr.io --password-stdin` with the
+registry username. Use package read access and required organization SSO.
+See the [private checkout quickstart](../deployment/quickstart.md).

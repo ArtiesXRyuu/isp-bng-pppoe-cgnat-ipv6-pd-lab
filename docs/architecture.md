@@ -1,5 +1,8 @@
 # Logical architecture
 
+For current protocol behavior and runtime boundaries, see the
+[broadband protocol flow](architecture/broadband-flow.md).
+
 ```mermaid
 flowchart LR
     H1["HOST-01–03"] --- C1["CPE-01–03"]

@@ -33,7 +33,7 @@ an approved named lab on the local Docker socket.
   verification, and a verified Containerlab archive.
 - Deploy requires verified image inputs, matching local image IDs, the
   expected Containerlab version, and capability and conflict checks.
-- The future full-service release gate additionally checks the separately
+- The full-service release gate additionally checks the separately
   tracked service pins, including FreeRADIUS, PostgreSQL, and monitoring.
 
 The current package gates are blocked by missing verification of Ubuntu's

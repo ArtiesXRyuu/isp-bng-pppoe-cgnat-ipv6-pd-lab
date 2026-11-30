@@ -601,3 +601,19 @@ plans. Ubuntu Snapshot returned HTTP 403, and native GitHub dependency review
 is unverified. Stage 11 adds an executable access and CGN scope for expanded
 tiers. Its native LAN and subscriber-host throughput coverage remains partial.
 R04/R05 still need live same-generation capacity for every required geometry.
+
+## Stage 12 source candidate
+
+The starting revision is the PR #13 merge `59d3270556c97039f8a5f67be251412ba930a08e`.
+It contains the Stage 11 baseline of 590 unit and 30 userspace cases.
+This candidate adds the owned broadband service sequence, repeat deployment
+witness, source manifest and exact-revision release evaluation with Z01–Z05.
+
+Observational preflight blocked on this managed host before deployment.
+The existing solver reported HTTP 403 for all three official dated
+snapshot InRelease endpoints when given the Ubuntu diagnostic keyring.
+The dependency lock remains gated. See [acceptance](acceptance.md) and
+[open limitations](known-limitations.md) for the current scope.
+
+The working checkout passed 602 unit cases (590 retained and 12 added).
+Final clean-revision evidence is sealed independently.

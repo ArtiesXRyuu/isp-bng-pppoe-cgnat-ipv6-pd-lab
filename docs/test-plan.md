@@ -226,3 +226,9 @@ harness schedules the existing kernel suites serially and keeps setup,
 execution, evidence and cleanup outcomes independent. The new tests cover
 reporting integrity, privacy, timeout/ownership handling, scale inventory
 and subscriber capacity correlation.
+
+## Stage 12 release acceptance
+
+Use the [final Linux checklist](deployment/final-validation-checklist.md)
+and [acceptance criteria](acceptance.md). The [59-ID matrix](test-matrix.md)
+includes Z01–Z05 and preserves earlier coverage.

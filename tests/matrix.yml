@@ -129,7 +129,7 @@ acceptance:
     blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
     applicability: Both profiles
     integrity: Exact revision and configuration, private originals and verified SHA-256
-    coverage: PARTIAL COVERAGE
+    coverage: IMPLEMENTED
     note: Existing lifecycle case verifies smoke. Added full lifecycle uses independent fixture.
   C03:
     description: Actual preflight detects and explains unavailable device, kernel features and capabilities.
@@ -174,8 +174,8 @@ acceptance:
     blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
     applicability: Both profiles
     integrity: Exact revision and configuration, private originals and verified SHA-256
-    coverage: PARTIAL COVERAGE
-    note: The smoke lifecycle sentinel assertion exists. Full needs comparable sentinel/redeploy evidence.
+    coverage: IMPLEMENTED
+    note: The same sentinel and redeployment assertions run independently for each profile.
   C05:
     description: Direct IPv4 and IPv6 routes and management drop counters provide separate isolation evidence
     profile: both
@@ -198,8 +198,8 @@ acceptance:
     blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
     applicability: Both profiles
     integrity: Exact revision and configuration, private originals and verified SHA-256
-    coverage: PARTIAL COVERAGE
-    note: Smoke isolation has route and counter witnesses. Full isolation also needs the security fixture.
+    coverage: IMPLEMENTED
+    note: Each profile requires its own baseline route and counter witnesses plus the security fixture.
   L01:
     description: JSON inspection of bridge protocol, ports, PVID, tagging, VLAN parents, ingress filters,
       management separation and MTUs for both profiles
@@ -1144,6 +1144,7 @@ acceptance:
     suites:
     - lifecycle
     - full-lifecycle
+    - release-chain
     command: make validate-full PROFILE=full APPLY=1
     prerequisites:
     - Signed target dependencies and verified images
@@ -1154,7 +1155,7 @@ acceptance:
     blocked: Missing prerequisite, unavailable tool, or incomplete required evidence
     applicability: Both profiles
     integrity: Exact revision and configuration, private originals and verified SHA-256
-    coverage: PARTIAL COVERAGE
+    coverage: IMPLEMENTED
     note: Every applicable profile witness and independent cleanup must be verified.
   T03:
     description: Owned fault injection and recovery
@@ -1227,3 +1228,117 @@ acceptance:
     coverage: PARTIAL COVERAGE
     note: Real PPPoE scale attachment measures access; full PD, NAT and production reconciliation only
       qualify when their witnesses are present.
+  Z01:
+    description: Clean source, signed build, owned service deployment, validation and report
+    profile: both
+    environment: kernel
+    privileges: Approved isolated Ubuntu runtime for both profiles
+    implementation:
+      path: tests/integration/test_lifecycle.py
+      selector: test_release_chain
+    suites:
+    - release-quality
+    - candidate
+    - target-images
+    - release-chain
+    command: make release-check
+    prerequisites:
+    - Fresh matching clean-source checks and current verified target images
+    - Successful preflight, full broadband setup and owned teardown for this profile
+    evidence: Sealed run manifests, verified build record and the complete service-chain fixture
+    pass: Source and target evidence, real broadband health and cleanup all qualify
+    fail: Broken configuration, service health or teardown
+    blocked: A prerequisite or required stage has no qualifying evidence
+    applicability: Both profiles independently
+    integrity: Same clean revision and dependency lock, current image identities
+    coverage: IMPLEMENTED
+    note: The clean-clone source checks alone cannot establish a Linux deployment chain.
+  Z02:
+    description: Owned deployment idempotence, redeployment and foreign resource protection
+    profile: both
+    environment: kernel
+    privileges: Approved rootful test host
+    implementation:
+      path: tests/integration/test_lifecycle.py
+      selector: test_smoke_lifecycle
+    suites:
+    - lifecycle
+    - full-lifecycle
+    command: make validate-full PROFILE=full APPLY=1
+    prerequisites:
+    - Empty owned scope with matching verified images
+    evidence: Sealed lifecycle JUnit and private deployment and teardown records
+    pass: Duplicate activation preserves ownership, two deployments succeed and repeated teardown preserves the sentinel
+    fail: A mutation, ownership or cleanup assertion fails
+    blocked: Owned Linux execution unavailable
+    applicability: Both profiles independently
+    integrity: Clean revision, verified image identities and scoped teardown
+    coverage: IMPLEMENTED
+    note: Model and unit cleanup results are supporting evidence.
+  Z03:
+    description: All required acceptance IDs have qualifying evidence
+    profile: both
+    environment: host
+    privileges: Read access to verified release and runtime evidence
+    implementation:
+      path: automation/reporting/cli.py
+      selector: release
+    suites:
+    - aggregate-acceptance
+    command: make release-check
+    prerequisites:
+    - Applicable Z01, Z02, Z04, Z05 and all previous acceptance IDs
+    evidence: Commit-bound report from release-check
+    pass: Every applicable criterion across both profiles is PASS
+    fail: An applicable criterion has a recorded failure
+    blocked: Any applicable criterion lacks qualifying evidence
+    applicability: Whole release across both profiles
+    integrity: Excludes Z03 from its input set
+    coverage: IMPLEMENTED
+    note: Profile-specific non-applicability comes from the matrix.
+  Z04:
+    description: Source manifest and documentation consistency plus actual image security
+    profile: both
+    environment: build
+    privileges: Source read access and a verified local target-image build
+    implementation:
+      path: automation/release_candidate.py
+      selector: verify
+    suites:
+    - candidate
+    - target-images
+    command: make release-check
+    prerequisites:
+    - Valid source manifest and operator commands
+    - Current verified target provenance, Trivy and image-specific SBOMs
+    evidence: Tracked source manifest and verified sealed target-image evidence
+    pass: Both source consistency and current image-security checks pass
+    fail: Source mismatch or an image evidence or security assertion fails
+    blocked: Source or actual image-security evidence unavailable
+    applicability: Shared release evidence
+    integrity: Current source SHA-256 and Stage 09 image-specific checks
+    coverage: IMPLEMENTED
+    note: make check-release reports source consistency independently.
+  Z05:
+    description: Sanitized evidence and accurate CV account of verified outcomes
+    profile: both
+    environment: userspace
+    privileges: Unprivileged evidence access
+    implementation:
+      path: automation/reporting/manifest.py
+      selector: shareable
+    suites:
+    - candidate
+    - release-quality
+    - sanitized-evidence
+    command: make release-check
+    prerequisites:
+    - Matched verified quality reports and an evidence-bound CV
+    evidence: Sanitized summary projection and source-level CV review
+    pass: Verified summaries can be projected safely and the CV qualifies runtime claims
+    fail: Unsafe export, contradictory source documentation or failed quality checks
+    blocked: Evidence or checkout qualification missing
+    applicability: Shared release assessment
+    integrity: No raw captures, secrets or subscriber records in shareable output
+    coverage: IMPLEMENTED
+    note: Missing runtime measurements stay visible in the claims and release decision.

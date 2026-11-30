@@ -197,11 +197,11 @@
     },
     "acceptance_ids": {
       "type": "array",
-      "minItems": 54,
-      "maxItems": 54,
+      "minItems": 59,
+      "maxItems": 59,
       "items": {
         "type": "string",
-        "pattern": "^[FCPLANVRSMT][0-9]{2}$"
+        "pattern": "^[FCPLANVRSMTZ][0-9]{2}$"
       },
       "uniqueItems": true
     },

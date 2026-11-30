@@ -38,7 +38,7 @@ the host.
 EDGE is AS65001 and UPSTREAM is AS65002. Each BNG defaults IPv4 to CGN and
 IPv6 to EDGE. CGN routes each subscriber /25 to its BNG and defaults to EDGE.
 EDGE routes the two CGN /32s through CGN and the two PD /49s through their
-BNGs. Later eBGP policy exchanges only approved simulated prefixes with
+BNGs. The eBGP policy exchanges only approved simulated prefixes with
 UPSTREAM. Documentation networks stay inside the lab and forwarding rules
 belong inside the deployed data plane.
 
@@ -57,7 +57,7 @@ Each subscriber record is a synthetic account and references a service
 profile and access circuit. Optional IPAM assignment records are distinct from
 accounts. Dynamic IPv4 leases and delegated IPv6 prefixes have separate BNG
 pools and will have independent binding and lifetime records when allocated.
-A future RADIUS accounting session links an account and BNG/NAS to an
+A RADIUS accounting session links an account and BNG/NAS to an
 `Acct-Session-Id`, with start, interim, and stop records and assigned
 addresses or prefixes when available. Multiple sessions over time may share
 one account. Accounting events belong to runtime data.

@@ -84,7 +84,7 @@ def test_status_precedence_and_nonzero_wrapper():
 
 def test_matrix_requires_all_mandatory_scoped_evidence(tmp_path):
     original = matrix.matrix()
-    assert len(original) == 54
+    assert len(original) == 59
     states = matrix.evaluate(
         original, {"l2": results.PASS, "preflight-observed-block": results.PASS}, "smoke"
     )

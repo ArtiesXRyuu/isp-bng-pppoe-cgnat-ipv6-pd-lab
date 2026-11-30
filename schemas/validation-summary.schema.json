@@ -163,7 +163,7 @@
     "acceptance": {
       "type": "object",
       "propertyNames": {
-        "pattern": "^[FCPLANVRSMT][0-9]{2}$"
+        "pattern": "^[FCPLANVRSMTZ][0-9]{2}$"
       },
       "additionalProperties": {
         "enum": [
@@ -175,15 +175,15 @@
           "NOT RUN"
         ]
       },
-      "minProperties": 54,
-      "maxProperties": 54
+      "minProperties": 59,
+      "maxProperties": 59
     },
     "missing_acceptance": {
       "type": "array",
       "uniqueItems": true,
-      "maxItems": 54,
+      "maxItems": 59,
       "items": {
-        "pattern": "^[FCPLANVRSMT][0-9]{2}$",
+        "pattern": "^[FCPLANVRSMTZ][0-9]{2}$",
         "type": "string"
       }
     }
