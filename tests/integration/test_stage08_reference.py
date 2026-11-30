@@ -39,20 +39,37 @@ def test_frr_reference_config(binaries, tmp_path, profile, node):
         [bgpd, "--version"], env=env, capture_output=True, text=True, timeout=4, check=True
     )
     assert "bgpd version" in version.stdout
-    # No daemons, interfaces, BGP sessions or kernel routes are started in this dry-run.
+    # Noble's bgpd initializes the BGP listener before processing --dryrun.
     dry = subprocess.run(
-        [bgpd, "-S", "-C", "-f", configuration],
+        [
+            bgpd,
+            "-S",
+            "-C",
+            "--bgp_port",
+            "0",
+            "--vty_port",
+            "0",
+            "--vty_socket",
+            tmp_path,
+            "--pid_file",
+            tmp_path / "bgpd.pid",
+            "--socket",
+            tmp_path / "zserv.api",
+            "-f",
+            configuration,
+        ],
         env=env,
         capture_output=True,
         text=True,
         timeout=6,
         check=True,
     )
+    output = dry.stderr + dry.stdout
     assert not re.search(
-        r"^%|Config Failed|Unknown command|Ambiguous command",
-        dry.stderr + dry.stdout,
+        r"^%|Config Failed|No such command|Unknown command|Ambiguous command",
+        output,
         flags=re.IGNORECASE | re.MULTILINE,
-    )
+    ), output
 
 
 @pytest.mark.parametrize(("version", "address"), [(4, "127.0.0.1"), (6, "::1")])
