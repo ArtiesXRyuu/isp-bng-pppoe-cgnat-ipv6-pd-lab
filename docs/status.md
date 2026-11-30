@@ -534,3 +534,38 @@ request returned HTTP 403. The GitHub native dependency-review API was also
 forbidden. No target image, Trivy scan or image-specific SBOM was produced.
 Subscriber-path capacity and complete BNG container-loss recovery remain
 open. Stage 11 requires target pins, scoped runtime evidence and release gates.
+
+### Stage 10 final hardening checkpoint
+
+The existing Draft PR #12 and its feature branch were verified at
+`d135d50b34d71fc5e67e1e76de33eaf73b6c90f1`. The original producer
+timestamped the snapshot at cycle start while the validator expected every
+source to predate the cycle. Snapshot v2 independently validates cycle start,
+source acquisition, source observation, completion, publication, and scrape.
+The real worker and HTTP pipeline exercised a collection exceeding three
+seconds, delayed scheduling and publication, partial failure, native lease
+expiry, clock and boot rejection, an observed counter reset, and ownership
+change at publication using controlled userspace source adapters.
+
+Further hardening adds per-family grant witnesses, shared cycle reads, exact
+Prometheus identities, Grafana query and datasource readback, supervisor and
+listener attestation, a durable sealed NAT mirror cursor, and clock-safe
+operational log retention. Migration 001–010 and the inventory are unchanged.
+An explicitly opted-in fresh-lab M05 fixture was added alongside the previous
+owned runtime tests. M01–M05 still depend on owned target runtime evidence.
+
+Final verification passed 557 unit cases (548 retained and nine added), all
+previous static stages and current monitoring targets, actual pinned promtool
+configuration/rule checks, ten PostgreSQL and five FreeRADIUS cases, one
+Accel-PPP case, and twelve FRR/iperf3 cases. The monitoring integration module
+passed two userspace cases and skipped three explicitly opted-in owned cases.
+The inventory and migrations 001–010 remain byte-identical to the previous
+feature tip and both canonical CGNAT mapping digests are unchanged.
+
+Full preflight, target monitoring-image build and release scan stopped at
+the existing environment and exact dependency gates (Make exit 2).
+This host remains rootless and lacks usable systemd timers, Containerlab,
+required namespace capabilities and /dev/ppp. No target image, Trivy scan,
+image-specific SBOM or M01–M05 evidence was produced. Native GitHub dependency
+review remains blocked. The Stage 08 subscriber-path capacity and Stage 09
+complete BNG container-loss recovery limitations remain open.

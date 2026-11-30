@@ -465,6 +465,76 @@
           }
         }
       ]
+    },
+    {
+      "id": 14,
+      "title": "Reconciler timers armed",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 48,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_reconciler_timer_active) and on (node) isp_lab:source_fresh{source=\"reconciliation\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "title": "NAT operational mirror completeness",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 56,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_operational_nat_mirror_complete) and on (node) isp_lab:source_fresh{source=\"logging\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
     }
   ]
 }

@@ -291,6 +291,7 @@ monitoring-config:
 
 check-monitoring:
 	$(PYTHON) -m pytest tests/unit/test_monitoring_policy.py
+	$(PYTHON) -m pytest tests/integration/test_monitoring.py -k actual_snapshot_cycle
 
 check-metrics:
 	$(PYTHON) -m pytest tests/unit/test_metrics_contract.py tests/unit/test_exporters.py
@@ -308,7 +309,7 @@ check-dashboards:
 	$(PYTHON) -m pytest tests/unit/test_dashboards.py
 
 check-logging:
-	$(PYTHON) -m pytest tests/unit/test_log_pipeline.py
+	$(PYTHON) -m pytest tests/unit/test_log_pipeline.py tests/unit/test_nat_operational_mirror.py
 
 monitoring-status:
 	$(PYTHON) -m automation.lifecycle monitoring-status --profile "$(PROFILE)"

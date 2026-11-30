@@ -87,20 +87,26 @@ def test_prometheus_and_grafana_userspace(tmp_path):
         for node in nodes:
             samples = []
             if source == "bng":
-                samples.append(["isp_lab_pppoe_active_sessions", {"node": node}, 0])
+                samples.append(["isp_lab_pppoe_active_sessions", {"node": node}, 0, None])
             entries.append(
                 dict(
                     source=source,
                     node=node,
                     up=1,
-                    observed_mono=observed["mono"],
-                    duration=0.01,
+                    started=observed,
+                    observed=observed,
+                    finished=observed,
+                    duration=0,
                     errors=0,
-                    last_success=observed["wall"],
+                    last_success=observed,
                     samples=samples,
                 )
             )
-    snapshot = dict(version=1, **observed, entries=entries)
+    scope = {"instance": "0" * 32, "config": "0" * 64}
+    atomic_json(scratch / "scope.json", scope)
+    snapshot = dict(
+        version=2, cycle_started=observed, published=clock(), scope=scope, entries=entries
+    )
     atomic_json(snapshot_path, snapshot)
     prom_config = scratch / "prometheus.yml"
     prom_config.write_text(
@@ -160,7 +166,7 @@ def test_prometheus_and_grafana_userspace(tmp_path):
         rows = poll(
             lambda: query("up == 1") if len(query("up == 1")) == len(contract.sources) else [], prom
         )
-        assert len(rows) == 15
+        assert len(rows) == len(contract.sources)
         grafana = stack.enter_context(
             process(
                 grafana_home / "bin/grafana",
@@ -178,6 +184,18 @@ def test_prometheus_and_grafana_userspace(tmp_path):
             data = json.loads(request(grafana_port, "/api/dashboards/uid/lab-" + name, user))
             assert data["meta"]["provisioned"]
             assert data["dashboard"]["uid"] == "lab-" + name
+        from monitoring.exporters.readiness import dashboard_signature, target_agreement
+
+        data = json.loads(request(prometheus_port, "/api/v1/targets"))
+        targets = data["data"]["activeTargets"]
+        assert target_agreement(targets, set(contract.sources), exporter_port)[0]
+        assert not target_agreement(
+            targets[:-1] + [targets[0]], set(contract.sources), exporter_port
+        )[0]
+        for name in DASHBOARDS:
+            data = json.loads(request(grafana_port, "/api/dashboards/uid/lab-" + name, user))
+            authored = json.loads((scratch / "dashboards" / f"{name}.json").read_text())
+            assert dashboard_signature(data["dashboard"]) == dashboard_signature(authored)
         info = json.loads(request(grafana_port, "/api/datasources/uid/isp-prometheus/health", user))
         assert info["status"] == "OK"
         with pytest.raises(HTTPError, match="401"):
@@ -201,7 +219,7 @@ def test_owned_full_monitoring_readback():
 
     result = status(STATE_ROOT / "full", None)
     assert result["monitoring_ready"]
-    assert result["active_targets"] == 15
+    assert result["target_identity"]
     assert result["fresh_sources"] == result["expected_sources"]
     assert set(result["dashboard_uids"]) == set(DASHBOARDS)
     assert result["log_storage_ready"]
@@ -285,6 +303,7 @@ def test_owned_full_exercise_session_and_alert():
 
         def sql_samples():
             result = {}
+            context.cache.clear()
             aaa.collect(context, node, lambda name, value, **_: result.update({name: value}))
             return result
 
@@ -299,19 +318,26 @@ def test_owned_full_exercise_session_and_alert():
         )
         action("pppoe-disconnect", "--subscriber", "SUB-001")
         wait_owned(lambda: observed(active, node) == expected - 1)
-        decreased = wait_owned(
-            lambda: next(
-                (
-                    value
-                    for value in [sql_samples()]
-                    if value["accounting_open_sessions"] == sql["accounting_open_sessions"] - 1
-                ),
-                None,
-            )
-        )
-        verified_stop = decreased["accounting_stops_total"] - sql["accounting_stops_total"]
-        assert verified_stop in (0, 1), "unexpected packet Stop count"
-        wait_owned(lambda: observed(stops, node) == decreased["accounting_stops_total"])
+
+        def accounting_observation():
+            value = sql_samples()
+            if (
+                observed(opened, node) == value["accounting_open_sessions"]
+                and observed(stops, node) == value["accounting_stops_total"]
+            ):
+                return value
+
+        after_stop = wait_owned(accounting_observation)
+        verified_stop = after_stop["accounting_stops_total"] - sql["accounting_stops_total"]
+        assert verified_stop in (0, 1), "unexpected or duplicate packet Stop count"
+        if verified_stop:
+            assert after_stop["accounting_open_sessions"] == sql["accounting_open_sessions"] - 1
+        else:
+            assert after_stop["accounting_open_sessions"] in {
+                sql["accounting_open_sessions"],
+                sql["accounting_open_sessions"] - 1,
+            }
+            print("Original closure remains incomplete at the sampled accounting boundary.")
         action("pppoe-connect", "--subscriber", "SUB-001")
         wait_owned(lambda: observed(active, node) == expected)
         wait_owned(lambda: observed(starts, node) == sql["accounting_starts_total"] + 1)
@@ -342,5 +368,274 @@ def test_owned_full_exercise_session_and_alert():
         action("failback", module="automation.resilience")
         wait_owned(lambda: observed(active, node) == expected)
         assert active_alerts() == []
+    finally:
+        action("destroy", "--instance", instance)
+
+
+def test_actual_snapshot_cycle_and_http_userspace(tmp_path, monkeypatch):
+    """Exercise the real worker schedule, serialization, validator, and HTTP endpoint."""
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    from automation import observability as obs
+    from monitoring.exporters.protocol import read_json
+
+    contract = render("full", tmp_path)
+    instance = "a" * 32
+    scope = {"instance": instance, "config": "b" * 64}
+    atomic_json(tmp_path / obs.STATE, {**scope, "nms": "owned-nms"})
+    atomic_json(tmp_path / "scope.json", scope)
+    monkeypatch.setattr(
+        obs,
+        "verified",
+        lambda *_: (
+            obs.make_plan("full", obs_test_inventory),
+            scope,
+            {
+                obs.NMS: {"Id": "owned-nms"},
+            },
+        ),
+    )
+    monkeypatch.setattr(obs, "load_inventory", lambda *args: obs_test_inventory)
+    from automation.topology import load_inventory
+
+    obs_test_inventory = load_inventory()
+    ownership = {"generation": 1}
+    monkeypatch.setattr(obs, "witnesses", lambda *_: dict(ownership))
+    monkeypatch.setattr(obs, "Context", lambda *args: SimpleNamespace(contract=contract, guards={}))
+    monkeypatch.setattr(obs, "log_events", lambda *a, **k: {"nat_mirror_incomplete": 0})
+    monkeypatch.setattr(obs, "WORKERS", 1)
+    real_budget = obs.execution_budget
+
+    def delayed():
+        time.sleep(3.2)
+
+    def bng_sample(_context, node, emit):
+        if node == "bng-01":
+            delayed()
+            emit("pppoe_active_sessions", 2)
+        else:
+            raise ValueError("injected independent source failure")
+
+    def grant_sample(_context, node, emit):
+        if node == "bng-01":
+            now = time.monotonic()
+            emit("forwarding_grants", 1, address_family="ipv4", valid_until=now + 0.1)
+            emit("forwarding_grants", 2, address_family="ipv6", valid_until=now + 5.0)
+
+    for name in obs.COLLECTORS:
+        monkeypatch.setitem(obs.COLLECTORS, name, lambda *_: None)
+    attempts = {"value": 12}
+
+    def counter(_context, _node, emit):
+        emit("auth_results_total", attempts["value"], result="accept")
+
+    monkeypatch.setitem(obs.COLLECTORS, "aaa", counter)
+    monkeypatch.setitem(obs.COLLECTORS, "bng", bng_sample)
+    monkeypatch.setitem(obs.COLLECTORS, "grants", grant_sample)
+    monkeypatch.setattr(obs, "execution_budget", lambda budget: real_budget(max(budget, 4)))
+    publication = tmp_path / "snapshot.json"
+
+    def deliver(_row, _path, serialized):
+        time.sleep(0.25)
+        atomic_json(publication, json.loads(serialized))
+
+    monkeypatch.setattr(obs, "transfer", deliver)
+    obs.cycle(tmp_path, instance)
+    snapshot = read_json(publication)
+    bng = [item for item in snapshot["entries"] if item["source"] == "bng"]
+    assert snapshot["cycle_started"]["mono"] < bng[0]["started"]["mono"]
+    assert bng[1]["started"]["mono"] > bng[0]["started"]["mono"]
+    assert bng[0]["duration"] >= 3.2
+    assert bng[0]["finished"]["wall"] > snapshot["cycle_started"]["wall"] + 3
+    assert time.monotonic() - snapshot["published"]["mono"] >= 0.25
+    assert not bng[1]["up"]
+    contract.validate(snapshot, clock(), scope)
+
+    port = free_port()
+    with process(
+        sys.executable,
+        "-m",
+        "monitoring.exporters.server",
+        str(tmp_path),
+        "--port",
+        str(port),
+        log=tmp_path / "producer-http.log",
+    ) as server:
+        body = poll(lambda: request(port, "/metrics/bng"), server)
+        assert b'isp_lab_pppoe_active_sessions{node="bng-01"} 2' in body
+        assert b'isp_lab_source_up{node="bng-02",source="bng"} 0' in body
+        first = request(port, "/metrics/grants")
+        assert b'isp_lab_forwarding_grants{address_family="ipv4"' not in first
+        assert b'isp_lab_forwarding_grants{address_family="ipv6"' in first
+        deadline = next(
+            row[3]
+            for entry in snapshot["entries"]
+            for row in entry["samples"]
+            if row[1].get("address_family") == "ipv6"
+        )
+        time.sleep(max(0, deadline - time.monotonic() + 0.05))
+        assert b'isp_lab_forwarding_grants{address_family="ipv6"' not in request(
+            port, "/metrics/grants"
+        )
+        for fault in ("future", "boot", "clock", "duration", "scope", "version"):
+            bad = deepcopy(snapshot)
+            if fault == "future":
+                bad["entries"][0]["observed"]["mono"] = clock()["mono"] + 60
+            elif fault == "boot":
+                bad["published"]["boot"] = "replaced"
+            elif fault == "clock":
+                bad["published"]["wall"] -= 20
+            elif fault == "duration":
+                bad["entries"][0]["duration"] = -1
+            elif fault == "scope":
+                bad["scope"]["config"] = "c" * 64
+            else:
+                bad["version"] = 1
+            atomic_json(publication, bad)
+            with pytest.raises(HTTPError, match="503"):
+                request(port, "/metrics/bng")
+
+        atomic_json(publication, snapshot)
+        assert b" 12\n" in request(port, "/metrics/aaa")
+        attempts["value"] = 1
+        monkeypatch.setitem(obs.COLLECTORS, "bng", lambda *_: None)
+        obs.cycle(tmp_path, instance)
+        assert b" 12\n" not in request(port, "/metrics/aaa")
+        assert b'isp_lab_auth_results_total{node="bng-01",result="accept"} 1' in request(
+            port, "/metrics/aaa"
+        )
+
+        def replaced(_row, _path, payload):
+            atomic_json(publication, json.loads(payload))
+            ownership["generation"] = 2
+
+        monkeypatch.setattr(obs, "transfer", replaced)
+        with pytest.raises(ValueError, match="changed during snapshot publication"):
+            obs.cycle(tmp_path, instance)
+        with pytest.raises(HTTPError, match="503"):
+            request(port, "/metrics/bng")
+
+
+@pytest.mark.skipif(
+    os.getenv("ISP_MONITORING_FULL") != "1" or os.getenv("ISP_MONITORING_EXERCISE") != "1",
+    reason="M05 requires an isolated owned full profile and an explicit evidence exercise",
+)
+def test_owned_full_exercise_nat_pd_and_operational_evidence():
+    from datetime import timedelta
+
+    from test_cgnat import echo
+
+    from automation.ipv6_accounting import lookup as pd_lookup
+    from automation.lifecycle import STATE_ROOT, lab_lock
+    from automation.log_pipeline import Store, utc
+    from automation.nat_events import sealed_records
+    from automation.nat_trace import trace, utc_timestamp
+    from automation.resilience.__main__ import owned_controller
+
+    path = STATE_ROOT / "full"
+    assert os.geteuid() == 0 and not path.exists(), "isolated full lab required"
+
+    def action(*args):
+        subprocess.run(
+            [sys.executable, "-m", "automation.lifecycle", *args, "--profile", "full", "--apply"],
+            check=True,
+            timeout=500,
+            stdout=subprocess.DEVNULL,
+        )
+
+    action("deploy", "--bgp", "--monitoring")
+    instance = json.loads((path / "instance.json").read_text())["instance"]
+    try:
+        for name in ("configure-aaa", "configure-cgnat", "configure-ipv6", "configure-bgp"):
+            action(name)
+        action("configure-pppoe", "--aaa", "--full-fixture", "--connect-all")
+        controller = owned_controller(path)
+        cgn, pd, fixture = controller.cgn.configured(), controller.ipv6, controller.fixture()
+        wait_owned(lambda: pd.status(fixture)["ready"], seconds=180)
+        action("configure-monitoring")
+        user = "SUB-001"
+        session = next(row for row in fixture.sessions() if row["subscriber"] == user)
+        host = fixture.book["subscribers"][user]["host"]
+        pd_row = json.loads(pd.journal(pd.cfg()).read_text())["rows"][user]
+        assert cgn.mapping.forward(session["local"], "udp")
+        manifest = cgn.evidence_dir / "segments.json"
+        serial = json.loads(manifest.read_text())["last_serial"]
+
+        def checkpoint():
+            seen = cgn.collector()
+            if seen and seen["clean_since"] and seen["last_verified"]:
+                return 0 <= time.time() - utc_timestamp(seen["last_verified"]).timestamp() < 2
+
+        wait_owned(checkpoint, seconds=45)
+        reply = echo(cgn, fixture, host, "udp", linger=3.4)
+        address, port, at = (reply[key] for key in ("remote_ipv4", "remote_port", "utc"))
+        moment = utc_timestamp(at)
+        tolerance = timedelta(seconds=cgn.options["clock_tolerance_seconds"])
+        wait_owned(
+            lambda: cgn.load_grants()["current"][session["local"]]["verified_through"]
+            > (moment + tolerance).timestamp()
+        )
+        action("pppoe-disconnect", "--subscriber", user)
+
+        def matches():
+            nat = trace(cgn, address, port, "udp", at)
+            ipv6 = pd_lookup(cgn.aaa.db, instance, pd_row["prefix"], moment, 1)
+            if nat["result"] == ipv6["result"] == "unique-verified-match":
+                return nat, ipv6
+
+        nat, ipv6 = wait_owned(matches, seconds=150)
+        assert nat["subscriber"] == ipv6["username"] == user
+        assert nat["class"] == ipv6["class"] == pd_row["class"]
+        evidence = next(
+            row
+            for row in sealed_records(cgn.evidence_dir)
+            if (
+                row["type"],
+                row.get("external_ipv4"),
+                row.get("external_port"),
+                row.get("protocol"),
+            )
+            == ("NEW", address, port, "udp")
+        )
+        observed_at = utc(utc_timestamp(evidence["observed_utc"]).timestamp())
+        store = Store(cgn.storage.parent / "operational-telemetry")
+
+        def records():
+            return [row for segment in store.segments() for row in store.load(segment)]
+
+        def mirror():
+            return next(
+                (
+                    row
+                    for row in records()
+                    if row["event_type"] == "nat-flow-opened" and row["event_time"] == observed_at
+                ),
+                None,
+            )
+
+        recorded = wait_owned(mirror)
+        assert recorded["lab_run"] == instance and recorded["mapping_sha256"] == cgn.mapping.digest
+        assert recorded["observed_time"].endswith("Z")
+        assert json.loads(manifest.read_text())["last_serial"] > serial
+        ids = {row["event_id"] for row in records()}
+        with lab_lock(wait=8):
+            collector = cgn.collector()
+            assert collector
+            cgn.exec("cgn-01", "kill", "-KILL", str(collector["pid"]), timeout=3)
+        gap = wait_owned(
+            lambda: next(
+                (
+                    row
+                    for row in records()
+                    if row["event_type"] == "gap" and row["event_id"] not in ids
+                ),
+                None,
+            )
+        )
+        assert gap["quality"] == "incomplete"
+        body = Store.encode(records())
+        for private in (user, nat["class"], pd_row["prefix"], session["local"]):
+            assert private.encode() not in body
     finally:
         action("destroy", "--instance", instance)

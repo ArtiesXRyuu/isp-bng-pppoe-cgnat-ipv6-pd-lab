@@ -41,6 +41,9 @@ def collect(context, node, emit):
         worker = context.command(node, "pidof", "bgpd", check=False)
         if worker.returncode != 1:
             raise
+        context.guard(
+            "bgp", node, lambda: context.command(node, "pidof", "bgpd", check=False).returncode == 1
+        )
         for peer in router.peers:
             emit("bgp_established_neighbors", 0, address_family=f"ipv{peer.family}")
         return
@@ -53,10 +56,13 @@ def collect(context, node, emit):
             emit("bgp_accepted_prefixes", accepted, **labels)
             emit("bgp_advertised_prefixes", advertised, **labels)
     require(state == bgp.state())
+    context.guard(
+        "bgp", node, lambda: bgp.daemon_identity(node, "bgpd") == state["daemons"][node]["bgpd"]
+    )
 
 
 def transit(context, node, emit):
-    status = context.bgp.status()
+    status = context.shared("transit", context.bgp.status)
     detail = status["nodes"][node]
     consistent = all(
         detail[family][name]
@@ -78,5 +84,6 @@ def transit(context, node, emit):
             if "set" in obj
         ]
         (member,) = members
-        valid_until = observed + number(member["elem"]["expires"])
+        valid_until = observed + number(member["elem"]["expires"]) - 1
+        require(valid_until > monotonic(), "transit proof too close to expiry")
     emit("transit_ready", int(ready), valid_until=valid_until)

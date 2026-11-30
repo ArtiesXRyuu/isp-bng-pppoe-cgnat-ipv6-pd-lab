@@ -135,3 +135,134 @@ tests:
         description: More than 40 percent of at least five recorded authentication outcomes were rejects
           in five minutes.
         runbook: docs/operations/runbooks/radius-reject-spike.md
+- interval: 15s
+  name: One BNG in a healthy job is entirely absent
+  input_series:
+  - series: isp_lab:source_expected{node="bng-01",source="bng"}
+    values: 1+0x12
+  - series: isp_lab:source_expected{node="bng-02",source="bng"}
+    values: 1+0x12
+  - series: up{job="bng",nms="nms-01"}
+    values: 1+0x12
+  - series: isp_lab_source_up{job="bng",node="bng-01",source="bng"}
+    values: 1+0x12
+  - series: isp_lab_snapshot_deadline_timestamp_seconds{node="bng-01",source="bng"}
+    values: 900+0x12
+  - series: isp_lab_source_up{job="bng",node="bng-02",source="bng"}
+    values: _ _ _ _ 1+0x8
+  - series: isp_lab_snapshot_deadline_timestamp_seconds{node="bng-02",source="bng"}
+    values: _ _ _ _ 900+0x8
+  alert_rule_test:
+  - eval_time: 45s
+    alertname: ExporterStale
+    exp_alerts:
+    - exp_labels: {node: bng-02, source: bng, severity: warning}
+      exp_annotations:
+        summary: Monitoring source is unavailable or stale
+        description: Either HTTP scraping failed or the trusted collector could not publish a fresh observation.
+        runbook: docs/operations/runbooks/exporter-stale.md
+  - eval_time: 1m
+    alertname: ExporterStale
+    exp_alerts: []
+- interval: 15s
+  name: An IPv4 lease expires while IPv6 and the exporter remain healthy
+  input_series:
+  - series: isp_lab_forwarding_grants{node="bng-01",address_family="ipv4"}
+    values: 3+0x12
+  - series: isp_lab_forwarding_grants{node="bng-01",address_family="ipv6"}
+    values: 2+0x12
+  - series: isp_lab_forwarding_grants_witnessed{node="bng-01",address_family="ipv4"}
+    values: 1+0x12
+  - series: isp_lab_forwarding_grants_witnessed{node="bng-01",address_family="ipv6"}
+    values: 1+0x12
+  - series: isp_lab_forwarding_grants_deadline_timestamp_seconds{node="bng-01",address_family="ipv4"}
+    values: 20+0x12
+  - series: isp_lab_forwarding_grants_deadline_timestamp_seconds{node="bng-01",address_family="ipv6"}
+    values: 900+0x12
+  promql_expr_test:
+  - expr: isp_lab:forwarding_grants_current
+    eval_time: 45s
+    exp_samples:
+    - labels: 'isp_lab:forwarding_grants_current{address_family="ipv6",node="bng-01"}'
+      value: 2
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: SubscriberGrantUnhealthy
+    exp_alerts:
+    - exp_labels: {node: bng-01, address_family: ipv4, severity: critical}
+      exp_annotations:
+        summary: Subscriber forwarding grants are unhealthy
+        description: An owned ipv4 grant set could not be verified as current.
+        runbook: docs/operations/runbooks/pppoe-session-failure.md
+- interval: 15s
+  name: Operational logging distinguishes storage success from missing NAT continuity
+  input_series:
+  - series: isp_lab_operational_log_ready{node="nms-01"}
+    values: 1+0x12
+  - series: isp_lab_operational_nat_mirror_complete{node="nms-01"}
+    values: 0+0x4 1+0x7
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: OperationalLoggingDegraded
+    exp_alerts:
+    - exp_labels: {node: nms-01, severity: warning}
+      exp_annotations:
+        summary: Operational telemetry is degraded
+        description: Check private JSONL write health and retained NAT mirror continuity separately.
+        runbook: docs/operations/runbooks/log-evidence-gap.md
+  - eval_time: 1m15s
+    alertname: OperationalLoggingDegraded
+    exp_alerts: []
+- interval: 15s
+  name: BGP fails and its independent recovery and missing-measurement alarms clear
+  input_series:
+  - series: isp_lab_source_up{node="edge-01",source="bgp"}
+    values: 1+0x16
+  - series: isp_lab_snapshot_deadline_timestamp_seconds{node="edge-01",source="bgp"}
+    values: 900+0x16
+  - series: isp_lab_bgp_expected_neighbors{node="edge-01",address_family="ipv4"}
+    values: 1+0x16
+  - series: isp_lab_bgp_established_neighbors{node="edge-01",address_family="ipv4"}
+    values: 0+0x4 1+0x11
+  - series: isp_lab_source_up{node="bng-01",source="recovery"}
+    values: 1+0x16
+  - series: isp_lab_snapshot_deadline_timestamp_seconds{node="bng-01",source="recovery"}
+    values: 900+0x16
+  - series: isp_lab_recovery_pending{node="bng-01"}
+    values: 1+0x4 0+0x11
+  - series: isp_lab:measurement_missing{node="bng-02",source="bng",measurement="isp_lab_accel_ready"}
+    values: 1+0x4 stale
+  alert_rule_test:
+  - eval_time: 45s
+    alertname: BGPNeighborDown
+    exp_alerts:
+    - exp_labels: {node: edge-01, address_family: ipv4, severity: critical}
+      exp_annotations:
+        summary: Expected BGP neighbor is down
+        description: The scoped ipv4 adjacency on edge-01 is down.
+        runbook: docs/operations/runbooks/bgp-neighbor-down.md
+  - eval_time: 1m15s
+    alertname: BGPNeighborDown
+    exp_alerts: []
+  - eval_time: 1m
+    alertname: RecoveryPending
+    exp_alerts:
+    - exp_labels: {node: bng-01, severity: warning}
+      exp_annotations:
+        summary: BNG recovery remains pending
+        description: An ownership transition has not reached RECOVERED on bng-01.
+        runbook: docs/operations/runbooks/bng-recovery.md
+  - eval_time: 1m15s
+    alertname: RecoveryPending
+    exp_alerts: []
+  - eval_time: 45s
+    alertname: ExporterStale
+    exp_alerts:
+    - exp_labels: {node: bng-02, source: bng, measurement: isp_lab_accel_ready, severity: warning}
+      exp_annotations:
+        summary: Monitoring source is unavailable or stale
+        description: Either HTTP scraping failed or the trusted collector could not publish a fresh observation.
+        runbook: docs/operations/runbooks/exporter-stale.md
+  - eval_time: 1m15s
+    alertname: ExporterStale
+    exp_alerts: []

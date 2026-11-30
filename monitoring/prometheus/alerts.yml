@@ -42,7 +42,15 @@ groups:
           description: 'The scoped {{ $labels.address_family }} adjacency on {{ $labels.node }} is down.'
           runbook: docs/operations/runbooks/bgp-neighbor-down.md
       - alert: ExporterStale
-        expr: (up{nms="nms-01"} == 0) or (up{nms="nms-01"} == 1 unless on (job) isp_lab_source_up) or (isp_lab_source_up == 0) or (isp_lab_snapshot_deadline_timestamp_seconds <= time())
+        expr: |
+          (up{nms="nms-01"} == 0)
+          or (up{nms="nms-01"} == 1 unless on (job) isp_lab_source_up)
+          or max by (node, source) (
+            (isp_lab_source_up == 0)
+            or (isp_lab_snapshot_deadline_timestamp_seconds <= time())
+            or (isp_lab:source_expected unless on (node, source) isp_lab:source_fresh)
+          )
+          or isp_lab:measurement_missing
         for: 45s
         labels: {severity: warning}
         annotations:
@@ -50,7 +58,11 @@ groups:
           description: 'Either HTTP scraping failed or the trusted collector could not publish a fresh observation.'
           runbook: docs/operations/runbooks/exporter-stale.md
       - alert: SubscriberGrantUnhealthy
-        expr: (isp_lab_forwarding_grants_unhealthy == 1) and on (node) isp_lab:source_fresh{source="grants"}
+        expr: |
+          ((isp_lab_forwarding_grants_unhealthy == 1) and on (node) isp_lab:source_fresh{source="grants"})
+          or (isp_lab_forwarding_grants_witnessed == 0)
+          or (isp_lab_forwarding_grants_state{grant_state="unknown"} == 1)
+          or (isp_lab_forwarding_grants_deadline_timestamp_seconds <= time())
         for: 30s
         labels: {severity: critical}
         annotations:
@@ -65,3 +77,11 @@ groups:
           summary: 'BNG recovery remains pending'
           description: 'An ownership transition has not reached RECOVERED on {{ $labels.node }}.'
           runbook: docs/operations/runbooks/bng-recovery.md
+      - alert: OperationalLoggingDegraded
+        expr: (isp_lab_operational_log_ready == 0) or (isp_lab_operational_nat_mirror_complete == 0)
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: 'Operational telemetry is degraded'
+          description: 'Check private JSONL write health and retained NAT mirror continuity separately.'
+          runbook: docs/operations/runbooks/log-evidence-gap.md

@@ -9,6 +9,7 @@ from monitoring.exporters.protocol import Contract, clock, read_json
 
 def serve(directory, port=9910):
     contract = Contract(read_json(directory / "contract.json"))
+    scope = read_json(directory / "scope.json", 4096)
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -25,7 +26,7 @@ def serve(directory, port=9910):
                 return
             try:
                 snapshot = read_json(directory / "snapshot.json")
-                body = contract.exposition(group, contract.validate(snapshot, clock()))
+                body = contract.exposition(group, contract.validate(snapshot, clock(), scope))
             except (OSError, KeyError, TypeError, ValueError, OverflowError):
                 self.send_error(503, "Monitoring snapshot unavailable")
                 return

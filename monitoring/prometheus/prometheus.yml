@@ -3,6 +3,7 @@ global:
   scrape_timeout: 4s
   evaluation_interval: 15s
 rule_files:
+  - expected-sources.yml
   - alerts.yml
   - recording-rules.yml
 scrape_configs: []

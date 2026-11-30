@@ -37,3 +37,14 @@ Keep the record incomplete if critical inputs cannot be recovered. Restore opera
 ## Escalation
 
 Escalate disk exhaustion, clock jumps, invalid generations, or missing authoritative coverage. Do not infer a subscriber from the operational logs.
+
+## Mirror and storage diagnostics
+
+Compare `isp_lab_operational_log_ready` with
+`isp_lab_operational_nat_mirror_complete`. A failed write and a lagging or
+incomplete mirror are different problems. Inspect the bounded private cursor
+and the committed NAT manifest through the trusted host. Recovery may replay a
+sealed batch after interruption. Retained event identifiers prevent duplicate
+entries. A retention overrun remains incomplete for that NAT generation.
+Preserve the authoritative evidence and escalate a bad segment hash or replaced
+manifest before attempting attribution.

@@ -22,17 +22,28 @@ def sample_snapshot(contract):
             node=node,
             up=1,
             samples=[],
-            observed_mono=1000,
+            started={"boot": NOW["boot"], "wall": NOW["wall"] - 1, "mono": 1000},
+            observed={"boot": NOW["boot"], "wall": NOW["wall"] - 1, "mono": 1000},
+            finished={"boot": NOW["boot"], "wall": NOW["wall"] - 0.9, "mono": 1000.1},
             duration=0.1,
-            last_success=NOW["wall"] - 1,
+            last_success={"boot": NOW["boot"], "wall": NOW["wall"] - 1, "mono": 1000},
             errors=0,
         )
         for source, nodes in contract.sources.items()
         for node in nodes
     ]
     sample = next(row for row in entries if row["source"] == "bng" and row["node"] == "bng-01")
-    sample["samples"] = [["isp_lab_pppoe_active_sessions", {"node": "bng-01"}, 0]]
-    return dict(version=1, boot=NOW["boot"], wall=NOW["wall"] - 1, mono=1000, entries=entries)
+    sample["samples"] = [["isp_lab_pppoe_active_sessions", {"node": "bng-01"}, 0, None]]
+    return dict(
+        version=2,
+        cycle_started=entries[0]["started"],
+        published={
+            "boot": NOW["boot"],
+            "wall": NOW["wall"] - 0.8,
+            "mono": 1000.2,
+        },
+        entries=entries,
+    )
 
 
 def test_measured_zero_differs_from_missing(contract):
@@ -70,7 +81,7 @@ def test_only_inventory_interfaces(contract, value):
 )
 def test_snapshot_rejects_reboots_stale_or_discontinuous_clocks(contract, change):
     snapshot = sample_snapshot(contract)
-    snapshot.update(change)
+    snapshot["published"] = {**snapshot["published"], **change}
     with pytest.raises(ValueError):
         contract.validate(snapshot, NOW)
 
@@ -78,8 +89,8 @@ def test_snapshot_rejects_reboots_stale_or_discontinuous_clocks(contract, change
 def test_source_deadline_and_partial_failure_preserve_timestamp_without_data(contract):
     snapshot = sample_snapshot(contract)
     bng = next(row for row in snapshot["entries"] if row["source"] == "bng")
-    bng["observed_mono"] = 950
-    values = contract.validate(snapshot, NOW)["bng"]
+    later = {**NOW, "mono": 1050, "wall": NOW["wall"] + 49}
+    values = contract.validate(snapshot, later)["bng"]
     assert "isp_lab_pppoe_active_sessions" not in values
     assert len(values["isp_lab_source_last_success_timestamp_seconds"]) == 2
     bng.update(up=0, samples=[])
@@ -109,9 +120,8 @@ def test_snapshot_cannot_extend_an_authoritative_grant(contract):
     snapshot = sample_snapshot(contract)
     grant = next(row for row in snapshot["entries"] if row["source"] == "grants")
     grant["samples"] = [
-        ["isp_lab_forwarding_grants", {"node": grant["node"], "address_family": "ipv4"}, 4]
+        ["isp_lab_forwarding_grants", {"node": grant["node"], "address_family": "ipv4"}, 4, 1000.5]
     ]
-    grant["valid_until"] = 1000.5
     recent = {**NOW, "mono": 1000.25, "wall": NOW["wall"] - 0.75}
     assert "isp_lab_forwarding_grants" in contract.validate(snapshot, recent)["grants"]
     assert "isp_lab_forwarding_grants" not in contract.validate(snapshot, NOW)["grants"]

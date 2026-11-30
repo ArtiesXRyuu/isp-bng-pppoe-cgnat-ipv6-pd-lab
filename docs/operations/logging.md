@@ -28,3 +28,28 @@ bounded [NAT trace](nat-trace.md) and [IPv6 prefix delegation](ipv6-prefix-deleg
 workflows. Compare the deployment generation, mapping and event time, and demand
 complete authoritative accounting and coverage. Preserve the underlying data
 under its existing retention and incident evidence rules.
+
+### Durable NAT mirror cursor
+
+The operational mirror binds its private checkpoint to the deployment, NAT
+generation, mapping digest, sealed segment SHA-256, sequence and record
+offset. Each acquisition can inspect up to four sealed segments and copy up
+to 128 sanitized GAP or flow-open observations. Backlog is processed on later
+cycles. Segment checksums and the manifest are checked before advancing.
+The cursor is written after the JSONL data, so restart can replay safely.
+Event identifiers derive from committed record identity, which distinguishes
+two events with identical UTC timestamps. The mirrored timestamp reflects the
+authoritative conntrack collector's observation time.
+
+On retention overrun, record a mirror discontinuity and retain incomplete
+coverage for that NAT generation. Stop cursor advancement on a malformed or
+replaced anchor or changing manifest. JSONL write success and mirror
+completeness are reported separately. The mirror does not extend private
+attribution intervals or replace the authoritative event log.
+
+Size rotation stages a private, durable replacement before evicting the
+oldest operational segment. A restart can validate and finish a staged
+rotation. Age retention uses a monotonic advance bound across wall-clock
+jumps. Corrupt or lost age checkpoints use retained observations as a
+conservative restart point. Authoritative NAT, PD and RADIUS stores remain
+under their existing retention contracts.

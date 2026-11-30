@@ -216,9 +216,10 @@ def remove_instance(path, plan, instance, clab_started):
         )
     if clab_started:
         if plan.get("monitoring"):
-            from automation.observability import monitor_lock, stop
+            from automation.observability import DESTROYING, monitor_lock, stop
 
             with monitor_lock(path):
+                (path / DESTROYING).touch(mode=0o600)
                 stop(path, instance, rows.get("nms-01"))
         if (path / "bgp.json").exists():
             from automation.cgnat_reconcile import stop

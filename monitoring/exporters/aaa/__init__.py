@@ -34,7 +34,7 @@ def parse_rows(output):
     return records
 
 
-def collect(context, node, emit):
+def select(context):
     result = context.command(
         "db-01",
         "runuser",
@@ -51,7 +51,11 @@ def collect(context, node, emit):
         DB,
         input_text=QUERY,
     )
-    row = parse_rows(result.stdout)[node]
+    return parse_rows(result.stdout)
+
+
+def collect(context, node, emit):
+    row = context.shared("aaa", lambda: select(context))[node]
     for field, name in FIELDS.items():
         emit(name, row[field])
     for field, result in (("accepts", "accept"), ("rejects", "reject")):
@@ -59,28 +63,8 @@ def collect(context, node, emit):
 
 
 def sql_health(context, _node, emit):
-    result = context.command(
-        "db-01",
-        "runuser",
-        "-u",
-        "postgres",
-        "--",
-        f"{PG}/psql",
-        "-XqAtw",
-        "-v",
-        "ON_ERROR_STOP=1",
-        "-h",
-        SOCKET,
-        "-d",
-        DB,
-        input_text=QUERY,
-        check=False,
-    )
-    if result.returncode:
-        emit("sql_ready", 0)
-    else:
-        parse_rows(result.stdout)
-        emit("sql_ready", 1)
+    context.shared("aaa", lambda: select(context))
+    emit("sql_ready", 1)
 
 
 def radius(context, node, emit):

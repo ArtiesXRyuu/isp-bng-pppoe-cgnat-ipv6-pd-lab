@@ -65,3 +65,60 @@ def test_disk_error_classification():
 
     assert log.failure_category(OSError(errno.ENOSPC, "hidden")) == "storage-exhausted"
     assert log.failure_category(ValueError("secret")) == "invalid-record"
+
+
+def test_log_clock_jumps_do_not_prune_on_the_next_cycle(tmp_path):
+    store = log.Store(tmp_path / "ops")
+    store.append([event()], OBSERVED, clock={"boot": "a", "mono": 10})
+    jumped = OBSERVED + 45 * 86400
+    store.append([], jumped, clock={"boot": "a", "mono": 11})
+    store.append([], jumped + 1, clock={"boot": "a", "mono": 12})
+    store.append([], OBSERVED - 2, clock={"boot": "a", "mono": 13})
+    assert store.load(store.segments()[0]) == [event()]
+
+
+def test_rotation_survives_enospc_before_publish_and_committed_pending_file(tmp_path, monkeypatch):
+    import errno
+
+    monkeypatch.setattr(log, "SEGMENTS", 1)
+    monkeypatch.setattr(log, "SEGMENT_BYTES", 850)
+    store = log.Store(tmp_path / "ops")
+    store.append([event()], OBSERVED)
+    real_write = log.atomic_bytes
+
+    def fail(path, content):
+        if path.name.endswith(".pending"):
+            raise OSError(errno.ENOSPC, "fixture")
+        real_write(path, content)
+
+    monkeypatch.setattr(log, "atomic_bytes", fail)
+    with pytest.raises(OSError):
+        store.append([event(OBSERVED + 1)], OBSERVED + 1)
+    assert store.load(store.segments()[0]) == [event()]
+    real_write(
+        store.path / ".ops-000000000002.jsonl.pending", log.Store.encode([event(OBSERVED + 1)])
+    )
+    assert store.append([event(OBSERVED + 1)], OBSERVED + 2)["committed"] == 0
+    assert store.load(store.segments()[0]) == [event(OBSERVED + 1)]
+
+
+@pytest.mark.parametrize("fault", ["hardlink", "symlink", "oversize", "partial", "mode"])
+def test_bad_storage_is_rejected_without_deleting_existing_evidence(tmp_path, fault):
+    store = log.Store(tmp_path / "ops")
+    store.append([event()], OBSERVED)
+    segment = store.path / "ops-000000000002.jsonl"
+    original = store.segments()[0]
+    if fault == "hardlink":
+        import os
+
+        os.link(original, segment)
+    elif fault == "symlink":
+        segment.symlink_to(original)
+    else:
+        segment.touch(mode=0o600)
+        segment.write_bytes(b"x" * (log.SEGMENT_BYTES + 1) if fault == "oversize" else b"{}")
+        if fault == "mode":
+            segment.chmod(0o644)
+    with pytest.raises((OSError, ValueError)):
+        store.append([], OBSERVED + 20)
+    assert original.exists()

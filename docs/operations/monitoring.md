@@ -56,9 +56,9 @@ Keep browser access local to that namespace.
 
 ## Alerts and retention
 
-The eight rules cover BNG worker availability, an authentication reject spike,
+The nine alerts cover BNG worker availability, an authentication reject spike,
 CGN conntrack and IPv6 prefix capacity, BGP neighbor loss, stale exporters,
-unhealthy subscriber grants, and pending recovery. Capacity warnings start above
+unhealthy subscriber grants, pending recovery, and operational log degradation. Capacity warnings start above
 80%. The reject rule requires at least five events and a ratio above 40% over
 five minutes, sustained for one minute. These are starting thresholds for this
 lab. Prometheus evaluates rule state locally. External notification delivery
@@ -68,3 +68,38 @@ Prometheus uses seven-day or 128 MB TSDB limits plus the 512 MiB filesystem
 ceiling shared with Grafana. Stop retains this runtime data while the owned
 container exists. Destroy releases the tmpfs and retains private host logs and
 authoritative database, NAT, PD, and ownership evidence. See [runbooks](runbooks/index.md).
+
+### Snapshot integrity and readiness
+
+Snapshot v2 records the cycle start, each source acquisition's start,
+observation and finish, and the publication boundary. The timestamp used for
+a composite measurement is the conservative first-read boundary. It does not
+inherit the age of the snapshot publication. The schema validates monotonic
+ordering, wall-clock consistency, boot identity, configuration scope, and
+contract-derived source and metric freshness. A verified lease can shorten
+an individual sample's lifetime. Runtime generation changes omit affected
+samples and can invalidate a publication. A compatible exporter image and
+producer must be deployed together.
+
+The timer retains four worker slots, a 30-second systemd runtime ceiling,
+50% host CPU quota, and 256 MiB memory ceiling. Collector scheduling has an
+18-second budget. The heavier read paths have up to seven seconds and
+family-specific grant paths up to 3.5 seconds within it. SQL, transit, and
+CGN evidence are shared only within one acquisition. Guards compare ownership,
+namespace, process and grant identities without treating routine lease
+refreshes as ownership changes. Measure these limits on an actual full
+deployment before making throughput or scheduler-isolation claims.
+
+Monitoring status reports Prometheus HTTP readiness, exact scrape-target and
+source/node agreement, sealed configuration and snapshot validation, Grafana
+datasource and dashboard query agreement, process/socket identity, log-write
+health, and NAT mirror continuity separately. A systemd timer metric measures
+whether a reconciler timer is armed. The latest successful reconciliation and
+actual network health require separate authoritative evidence.
+
+An exited supervisor's owned children terminate through the parent-death
+guard. An exited child stops the stack. For recovery, use the documented
+`stop-monitoring` and `configure-monitoring` operations after validating the
+instance. On a remaining listener or unsafe credential file, preserve the
+instance and investigate from the trusted host. The scope guard does not
+restart services automatically.

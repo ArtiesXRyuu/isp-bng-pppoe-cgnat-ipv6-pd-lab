@@ -6,12 +6,14 @@ from time import monotonic
 
 from automation.pppoe import COLUMNS, parse_sessions
 from automation.qos import inspect
+from automation.render_pppoe import PPP_DEVICE
 from automation.subscriber_manager.dynamic import live_target
 from monitoring.exporters.protocol import read_json, require
 
 
 def peers(fixture, node):
-    rows = parse_sessions(fixture.cmd(node, "show", "sessions", ",".join(COLUMNS)))
+    columns = (*COLUMNS, "radius-class")
+    rows = parse_sessions(fixture.cmd(node, "show", "sessions", ",".join(columns)), columns)
     require(len(rows) <= 64)
     active = []
     for row in rows:
@@ -30,6 +32,7 @@ def collect(context, node, emit):
     worker = fixture.worker(node, "status")
     require(worker.returncode in {0, 1}, "worker probe failed")
     if worker.returncode:
+        context.guard("bng", node, lambda: fixture.worker(node, "status").returncode == 1)
         emit("accel_ready", 0)
         return
     pid = worker.stdout.strip()
@@ -42,6 +45,13 @@ def collect(context, node, emit):
     require(fixture.worker(node, "status").stdout == worker.stdout and peers(fixture, node) == rows)
     end = context.command(node, "cat", f"/proc/{pid}/stat").stdout.rsplit(")", 1)[1].split()[19]
     require(start == end, "Accel worker generation changed")
+    context.guard(
+        "bng",
+        node,
+        lambda: (
+            fixture.worker(node, "status").stdout == worker.stdout and peers(fixture, node) == rows
+        ),
+    )
     emit("accel_ready", 1)
     emit("pppoe_active_sessions", len(rows))
     emit(
@@ -71,7 +81,9 @@ def pd_state(context, node):
 
 def pd_allocations(context, node, emit):
     _, path, journal, network, leases = pd_state(context, node)
-    require(journal == read_json(path))
+    from automation.observability import stable_pdp
+
+    require(stable_pdp(journal) == stable_pdp(read_json(path)))
     emit("ipv6_prefix_capacity", 2 ** (56 - network.prefixlen))
     if not journal["pending"]:
         emit(
@@ -82,23 +94,54 @@ def pd_allocations(context, node, emit):
 
 
 def pd_grants(context, node, emit):
+    from automation.observability import stable_pdp
+    from monitoring.exporters.cgn import emit_grants
+
     pd, path, journal, _, leases = pd_state(context, node)
     if journal["pending"]:
         emit("forwarding_grants_unhealthy", 1, address_family="ipv6")
+        emit("forwarding_grants_state", 1, address_family="ipv6", grant_state="pending")
         return
+    live = peers(context.fixture, node)
+    expected = {row["username"] for row in live}
+    selected, deadlines = set(), []
+    by_user = {row["username"]: row for row in live}
     for row in leases:
-        pd.verify_lease(row)
-    require(journal == read_json(path))
-    valid = [row for row in leases if row.get("grant_until", 0) > monotonic()]
-    emit(
-        "forwarding_grants",
-        len(valid),
-        address_family="ipv6",
-        valid_until=min(
-            (min(row["valid_until"], row["grant_until"]) for row in valid), default=None
-        ),
+        limit = min(row["valid_until"], row.get("grant_until", 0))
+        if limit <= monotonic():
+            continue
+        peer = by_user.get(row["subscriber"], {})
+        circuit = pd.book["subscribers"][row["subscriber"]]
+        require(
+            (peer.get("radius-class"), peer.get("sid"), peer.get("ifname"))
+            == (row["class"], row["sid"], row["interface"])
+            and pd.links(node, row["interface"]) == (row["ifindex"], row["group"])
+            and pd.links(circuit["cpe"], PPP_DEVICE) == (row["cpe_index"], row["group"])
+            and pd.installed(row, row["prefix"]),
+            "PD grant has no current peer or route",
+        )
+        deadlines.append(min(limit, pd.verify_lease(row)))
+        selected.add(row["subscriber"])
+    require(stable_pdp(journal) == stable_pdp(read_json(path)))
+    require(live == peers(context.fixture, node), "PPP generation changed during PD collection")
+    context.guard(
+        "grants", node, lambda: stable_pdp(journal) == stable_pdp(read_json(path)), family="ipv6"
     )
-    emit("forwarding_grants_unhealthy", int(len(valid) != len(leases)), address_family="ipv6")
+    missing = expected - selected
+    expired = any(
+        key in missing
+        and row.get("prefix")
+        and row.get("grant_until", 0) <= monotonic()
+        and by_user[key]["radius-class"] == row["class"]
+        for key, row in journal["rows"].items()
+    )
+    live_classes = {by_user[key]["radius-class"] for key in missing}
+    revoked = any(
+        row.get("node") == node and row["class"] in live_classes
+        for row in journal.get("retired", [])
+    )
+    reason = "expired" if expired else "revoked" if revoked else "missing"
+    emit_grants(emit, "ipv6", expected, selected, min(deadlines, default=None), reason=reason)
 
 
 def qos(context, node, emit):

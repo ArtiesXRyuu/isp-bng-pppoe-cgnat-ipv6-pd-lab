@@ -37,3 +37,11 @@ Keep monitoring stopped if it remains unstable. Traffic and authoritative record
 ## Escalation
 
 Escalate reboot, namespace replacement, clock discontinuity, rootless runtime limitations, or missing dependency provenance.
+
+## Source and process isolation
+
+A healthy job can contain a missing source. Compare the inventory-derived
+`isp_lab:source_expected` vector with `isp_lab:source_fresh` by both `node`
+and `source`. Read monitoring status for configuration, process, socket,
+and Grafana provisioning checks. Complete subscriber and routing diagnosis
+through their independent service witnesses.

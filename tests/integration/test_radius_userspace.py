@@ -22,6 +22,8 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.mark.parametrize("profile", ["smoke", "full"])
 def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path, profile):
+    from monitoring.exporters.aaa import QUERY, parse_rows
+
     with pg_cluster(tcp=True) as pg:
         sql = pg.sql
         inventory = load_inventory()
@@ -183,8 +185,11 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path, profile):
                 sql("SELECT count(*) FROM radius_admissions; SELECT count(*) FROM radpostauth;")
                 == "0\n0"
             )
+            probe_metrics = parse_rows(sql(QUERY))["bng-01"]
+            assert probe_metrics["accepts"] == probe_metrics["rejects"] == 0
             _, response = send(auth)
             assert "Access-Accept" in response and "Filter-Id" in response
+            assert parse_rows(sql(QUERY))["bng-01"]["accepts"] == 1
             token = re.search(r"Class\s*=\s*0x([0-9a-f]{32})", response, re.I)[1]
             for changes in (
                 {"CHAP-Password": f'"{private_key()}"'},
@@ -209,6 +214,8 @@ def test_signed_radius_accounting_and_probe(pg_cluster, tmp_path, profile):
                     "Accounting-Response"
                     in send({**acct, "Acct-Status-Type": kind}, mode="acct")[1]
                 )
+            aggregate = parse_rows(sql(QUERY))["bng-01"]
+            assert (aggregate["starts"], aggregate["stops"], aggregate["open"]) == (1, 1, 0)
             conflicting = {**acct, "Acct-Status-Type": "Stop", "Framed-IP-Address": "100.64.0.11"}
             expect_silence(conflicting, mode="acct")
             assert (

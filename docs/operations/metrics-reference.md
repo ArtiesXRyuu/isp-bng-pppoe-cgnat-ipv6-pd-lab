@@ -61,7 +61,6 @@ Valid measured zero stays visible. Missing or expired samples are absent.
 | `interface_packets_total` | counter | count | Inventory and kernel iproute2 | node, interface, direction |
 | `interface_errors_total` | counter | count | Inventory and kernel iproute2 | node, interface, direction |
 | `interface_dropped_packets_total` | counter | count | Inventory and kernel iproute2 | node, interface, direction |
-| `reconciliation_ready` | gauge | boolean | Stage 09 ownership journal | node |
 | `recovery_pending` | gauge | boolean | Stage 09 ownership journal | node |
 | `recovery_duration_seconds` | gauge | seconds | Stage 09 ownership journal | node |
 | `operational_log_ready` | gauge | boolean | Operational event segment store | node |
@@ -96,3 +95,22 @@ Valid measured zero stays visible. Missing or expired samples are absent.
 - `accounting_interims_total` — radacct persists the latest update and cumulative usage without a lossless Interim packet ledger.
 - `forwarding_grants_expired_total` — Timed sets remove elements without a durable per-expiration or revocation event stream.
 - `unauthenticated_radius_rejects_total` — Untrusted or pre-policy requests need not reach the durable authentication log.
+
+### Final Stage 10 distinctions
+
+- `forwarding_grants_witnessed` reports whether the IP family could be
+  inspected. `forwarding_grants_unhealthy` compares verified grant
+  membership with the current live PPP set. A verified empty set with
+  expected active sessions is unhealthy. The active-grant deadline is
+  available separately for freshness checks. The bounded state distinguishes
+  matched, missing, pending, expired, revoked, and unknown evidence.
+- `reconciler_timer_active` distinguishes CGNAT, IPv6 and BGP timers.
+  Arming a timer does not prove that its last reconciliation succeeded.
+  `recovery_duration_seconds` labels planned and worker-loss-observed
+  timings separately. Unobserved failure-to-recovery RTO stays unknown.
+- `operational_log_ready` measures recent writes. The separate
+  `operational_nat_mirror_complete` metric measures retained continuity.
+- Open accounting rows describe packet accounting state. They can outlive an
+  Accel-PPP session until verified Stop or controller retirement. Authentication
+  totals can reset with PostgreSQL replacement or retained-row removal. The
+  readiness probe and fixture accounts are excluded by the aggregate contract.

@@ -283,7 +283,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "(isp_lab_forwarding_grants) and on (node) isp_lab:source_fresh{source=\"grants\"}",
+          "expr": "(isp_lab:forwarding_grants_current) and on (node) isp_lab:source_fresh{source=\"grants\"}",
           "datasource": {
             "type": "prometheus",
             "uid": "isp-prometheus"

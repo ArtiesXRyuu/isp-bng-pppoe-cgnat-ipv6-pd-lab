@@ -71,9 +71,32 @@ def recovery(context, node, emit):
         return
     pending = bool(record and record["stage"] != "RECOVERED")
     emit("recovery_pending", int(pending))
-    emit("reconciliation_ready", int(not pending))
     if record and not pending and node == record["new"]:
-        if record["mode"] == "worker-failure":
-            emit("recovery_duration_seconds", record["observed_recovery_seconds"])
+        if record.get("mode") == "worker-failure":
+            emit(
+                "recovery_duration_seconds",
+                record["observed_recovery_seconds"],
+                timing="worker-loss-observed",
+            )
         elif record.get("failure_start") is not None and record.get("verified_at") is not None:
-            emit("recovery_duration_seconds", record["verified_at"] - record["failure_start"])
+            emit(
+                "recovery_duration_seconds",
+                record["verified_at"] - record["failure_start"],
+                timing="planned",
+            )
+
+
+def reconciliation(context, node, emit):
+    from automation.cgnat_reconcile import unit
+
+    families = ("cgnat", "ipv6") if node == "cgn-01" else ("bgp",)
+    for family in families:
+        state = context.host_command(
+            "systemctl",
+            "show",
+            "--property=ActiveState",
+            "--value",
+            unit(context.instance, family) + ".timer",
+        ).stdout.strip()
+        require(state in {"active", "inactive", "failed"}, "timer state unavailable")
+        emit("reconciler_timer_active", int(state == "active"), reconciler=family)

@@ -85,7 +85,9 @@
         "measurement-decreased",
         "gap",
         "gap-cleared",
-        "clock-discontinuity"
+        "clock-discontinuity",
+        "mirror-discontinuity",
+        "nat-flow-opened"
       ]
     },
     "severity": {

@@ -5,8 +5,10 @@ import hashlib
 import json
 import os
 import re
+import stat
 import tempfile
 from datetime import UTC, datetime, timedelta
+from functools import cache
 
 from jsonschema import Draft202012Validator, FormatChecker
 
@@ -37,9 +39,12 @@ KINDS = {
     "gap",
     "gap-cleared",
     "clock-discontinuity",
+    "mirror-discontinuity",
+    "nat-flow-opened",
 }
 
 
+@cache
 def validator():
     return Draft202012Validator(json.loads(SCHEMA.read_text()), format_checker=FormatChecker())
 
@@ -52,7 +57,7 @@ def utc(timestamp):
     )
 
 
-def event(*, scope, config, mapping, node, source, kind, observed, event_at=None):
+def event(*, scope, config, mapping, node, source, kind, observed, event_at=None, evidence=None):
     if source not in EVIDENCE or kind not in KINDS:
         raise ValueError("unrecognized operational telemetry event")
     payload = {
@@ -62,19 +67,21 @@ def event(*, scope, config, mapping, node, source, kind, observed, event_at=None
         "source_node": node,
         "event_type": kind,
         "severity": "warning"
-        if kind in {"gap", "source-unavailable", "clock-discontinuity"}
+        if kind in {"gap", "source-unavailable", "clock-discontinuity", "mirror-discontinuity"}
         else "info",
         "lab_run": scope,
         "config_sha256": config,
         "mapping_sha256": mapping if source in {"nat", "grants"} else None,
         "evidence_source": EVIDENCE[source],
         "quality": "incomplete"
-        if kind in {"gap", "source-unavailable", "clock-discontinuity"}
+        if kind in {"gap", "source-unavailable", "clock-discontinuity", "mirror-discontinuity"}
         else ("source-timestamp" if event_at is not None else "observation"),
     }
     identity = {
         key: value for key, value in payload.items() if key != "observed_time" or event_at is None
     }
+    if evidence is not None:
+        identity = {"source": source, "scope": scope, "evidence": evidence}
     payload["event_id"] = hashlib.sha256(
         json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
@@ -96,6 +103,23 @@ def atomic_bytes(path, payload):
             os.unlink(temp)
 
 
+def private_bytes(path, limit):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as file:
+        details = os.fstat(file.fileno())
+        if (
+            not stat.S_ISREG(details.st_mode)
+            or details.st_nlink != 1
+            or details.st_uid != os.geteuid()
+            or stat.S_IMODE(details.st_mode) != 0o600
+        ):
+            raise ValueError("operational evidence must be an owned private regular file")
+        data = file.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("operational evidence exceeds its byte limit")
+    return data
+
+
 class Store:
     def __init__(self, path):
         self.path = path
@@ -107,81 +131,151 @@ class Store:
         return sorted(path for path in self.path.iterdir() if SEGMENT.fullmatch(path.name))
 
     def load(self, path):
-        if (
-            not path.is_file()
-            or path.is_symlink()
-            or path.stat().st_nlink != 1
-            or path.stat().st_uid != os.geteuid()
-            or path.stat().st_mode & 0o077
-            or path.stat().st_size > SEGMENT_BYTES
-        ):
-            raise ValueError("invalid operational log segment")
+        raw = private_bytes(path, SEGMENT_BYTES)
+        if not raw or not raw.endswith(b"\n"):
+            raise ValueError("partial operational log segment")
         check = validator()
         result = []
-        for line in path.read_bytes().splitlines():
+        for line in raw.splitlines():
             row = json.loads(line)
             check.validate(row)
             result.append(row)
         return result
 
-    def append(self, records, observed):
-        """Caller serializes writers. Committed segments also recover a lost checkpoint."""
-        now = datetime.fromtimestamp(observed, UTC)
-        cutoff = now - RETENTION
-        keep, seen = [], set()
+    def checkpoint(self, name):
+        try:
+            return json.loads(private_bytes(self.path / name, 4096))
+        except FileNotFoundError:
+            return None
+
+    def rotate(self, serial, content):
+        target = self.path / f"ops-{serial:012d}.jsonl"
+        pending = self.path / f".{target.name}.pending"
+        atomic_bytes(pending, content)
+        self.finish_rotation(pending, target)
+
+    def finish_rotation(self, pending, target):
+        segment = self.segments()
+        if target.exists() or (segment and segment[-1].name >= target.name):
+            raise ValueError("invalid or duplicate rotation serial")
+        self.load(pending)
+        if len(segment) == SEGMENTS:
+            segment[0].unlink()
+            sync_directory(self.path)
+        os.replace(pending, target)
+        sync_directory(self.path)
+
+    def recover(self):
+        if len(self.segments()) > SEGMENTS:
+            raise ValueError("excess operational log segments")
+        pending = [
+            p
+            for p in self.path.iterdir()
+            if re.fullmatch(r"\.ops-[0-9]{12}\.jsonl\.pending", p.name)
+        ]
+        if len(pending) > 1:
+            raise ValueError("ambiguous operational rotation")
+        if pending:
+            for path in self.segments():
+                self.load(path)
+            item = pending[0]
+            self.finish_rotation(item, self.path / item.name[1:-8])
+
+    def append(self, records, observed, *, clock=None):
+        """Commit data before advancing checkpoints. Validate before deleting any data."""
+        self.recover()
         segments = self.segments()
-        serial = int(SEGMENT.fullmatch(segments[-1].name)[1]) if segments else 0
+        loaded = [(path, self.load(path)) for path in segments]
         check = validator()
-        for path in segments:
-            retained = [
-                record
-                for record in self.load(path)
-                if datetime.fromisoformat(record["observed_time"]) >= cutoff
-            ]
-            if retained:
-                keep.append((path, retained))
-                seen.update(row["event_id"] for row in retained)
-            else:
-                path.unlink()
-        pending = []
         for row in records:
             check.validate(row)
+            if len(self.encode([row])) > SEGMENT_BYTES:
+                raise ValueError("operational record exceeds segment limit")
+        try:
+            checkpoint = self.checkpoint("checkpoint.json")
+            if checkpoint and (
+                not isinstance(checkpoint, dict) or type(checkpoint["serial"]) is not int
+            ):
+                raise ValueError("invalid checkpoint")
+        except (ValueError, KeyError, TypeError):
+            checkpoint = None
+
+        age_basis = observed
+        if clock is not None:
+            old = (checkpoint or {}).get("clock")
+            if (
+                isinstance(old, dict)
+                and old.get("boot") == clock["boot"]
+                and type(old.get("mono")) in (int, float)
+                and 0 <= old["mono"] <= clock["mono"]
+                and type(old.get("basis")) in (int, float)
+                and 0 <= old["basis"] <= 2**40
+            ):
+                age_basis = min(observed, old["basis"] + clock["mono"] - old["mono"])
+            elif loaded:
+                age_basis = min(
+                    observed,
+                    *(
+                        datetime.fromisoformat(row["observed_time"]).timestamp()
+                        for _, rows in loaded
+                        for row in rows
+                    ),
+                )
+        cutoff = datetime.fromtimestamp(age_basis, UTC) - RETENTION
+        serial = int(SEGMENT.fullmatch(segments[-1].name)[1]) if segments else 0
+        if checkpoint and 0 <= checkpoint["serial"] < 10**12:
+            serial = max(serial, checkpoint["serial"])
+        keep = [
+            (path, [r for r in rows if datetime.fromisoformat(r["observed_time"]) >= cutoff])
+            for path, rows in loaded
+        ]
+        seen = {row["event_id"] for _, rows in keep for row in rows}
+        pending = []
+        for row in records:
             if (
                 row["event_id"] not in seen
                 and datetime.fromisoformat(row["observed_time"]) >= cutoff
             ):
                 seen.add(row["event_id"])
-                pending.append(row)
-        # A segment is written before its checkpoint. The checkpoint is advisory.
-        counts = {"committed": 0, "duplicates_or_expired": len(records) - len(pending)}
-        if keep:
-            path, tail = keep.pop()
-            current = self.encode(tail)
-            if path.read_bytes() != current:
-                atomic_bytes(path, current)
-        else:
-            path, current = None, b""
-        for segment, rows in keep:
-            retained = self.encode(rows)
-            if segment.read_bytes() != retained:
-                atomic_bytes(segment, retained)
-        for record in pending:
-            line = self.encode([record])
-            if len(current) + len(line) > SEGMENT_BYTES or path is None:
-                existing = self.segments()
-                if len(existing) >= SEGMENTS:
-                    existing[0].unlink()
-                    sync_directory(self.path)
-                serial += 1
-                path = self.path / f"ops-{serial:012d}.jsonl"
-                current = b""
-            current += line
-            atomic_bytes(path, current)
-            counts["committed"] += 1
-        atomic_json(
-            self.path / "checkpoint.json", {"serial": serial, "observed_time": utc(observed)}
+                pending.append(self.encode([row]))
+
+        for (path, original), (_, rows) in zip(loaded, keep, strict=True):
+            if not rows:
+                path.unlink()
+                sync_directory(self.path)
+            elif rows != original:
+                atomic_bytes(path, self.encode(rows))
+        tail = next(
+            ((path, self.encode(rows)) for path, rows in reversed(keep) if rows), (None, b"")
         )
-        return counts
+        path, current = tail
+        dirty, new = False, False
+
+        def flush():
+            if dirty and new:
+                self.rotate(serial, current)
+            elif dirty:
+                atomic_bytes(path, current)
+
+        for line in pending:
+            if path is None or len(current) + len(line) > SEGMENT_BYTES:
+                flush()
+                serial += 1
+                if serial >= 10**12:
+                    raise ValueError("operational rotation serial exhausted")
+                path, current, new = self.path / f"ops-{serial:012d}.jsonl", b"", True
+            current += line
+            dirty = True
+        flush()
+        atomic_json(
+            self.path / "checkpoint.json",
+            {
+                "serial": serial,
+                "observed_time": utc(observed),
+                **({"clock": {**clock, "basis": age_basis}} if clock is not None else {}),
+            },
+        )
+        return {"committed": len(pending), "duplicates_or_expired": len(records) - len(pending)}
 
     @staticmethod
     def encode(rows):

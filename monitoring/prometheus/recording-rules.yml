@@ -11,3 +11,8 @@ groups:
         expr: sum by (node) (increase(isp_lab_auth_results_total[5m])) and on (node) isp_lab:source_fresh{source="aaa"}
       - record: isp_lab:auth_reject_ratio_5m
         expr: increase(isp_lab_auth_results_total{result="reject"}[5m]) / on (node) (isp_lab:auth_attempts_5m > 0)
+
+      - record: isp_lab:forwarding_grants_current
+        expr: |
+          (isp_lab_forwarding_grants and on (node, address_family) (isp_lab_forwarding_grants_witnessed == 1))
+          unless on (node, address_family) (isp_lab_forwarding_grants_deadline_timestamp_seconds <= time())

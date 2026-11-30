@@ -80,8 +80,8 @@ def test_cycle_isolates_failed_collection_and_discards_partial_payload(monkeypat
         context,
         "bng",
         "bng-01",
-        {("bng", "bng-01"): {"errors": 2, "last_success": 8}},
+        {("bng", "bng-01"): {"errors": 2, "last_success": None}},
         time.monotonic() + 1,
     )
     assert not entry["up"] and entry["samples"] == [] and entry["errors"] == 3
-    assert entry["last_success"] == 8
+    assert entry["last_success"] is None

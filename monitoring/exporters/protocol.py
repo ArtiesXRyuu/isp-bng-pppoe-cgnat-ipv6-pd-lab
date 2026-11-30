@@ -8,6 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 MAX_SNAPSHOT = 512 * 1024
+SNAPSHOT_VERSION = 2
 METRIC = re.compile(r"isp_lab_[a-z][a-z0-9_]*")
 LABEL = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 CLOCK_SKEW = 3
@@ -21,6 +22,17 @@ def require(condition, message="invalid monitoring input"):
 
 def clock():
     return {"boot": BOOT_ID.read_text().strip(), "wall": time.time(), "mono": time.monotonic()}
+
+
+def elapsed_between(first, last):
+    require(first["boot"] == last["boot"], "observation belongs to a different boot")
+    elapsed = number(last["mono"]) - number(first["mono"])
+    wall_elapsed = number(last["wall"]) - number(first["wall"])
+    require(
+        elapsed >= 0 and wall_elapsed >= 0 and abs(wall_elapsed - elapsed) <= CLOCK_SKEW,
+        "observation clock discontinuity or future timestamp",
+    )
+    return elapsed
 
 
 def number(value):
@@ -43,6 +55,13 @@ class Contract:
         self.roles = document["roles"]
         self.sources = document["sources"]
         self.series_limit = document["global_series_limit"]
+        self.freshness = {
+            source: min(
+                row["freshness_seconds"] for row in self.metrics.values() if row["group"] == source
+            )
+            for source, nodes in self.sources.items()
+            if nodes
+        }
         require(document["version"] == 1 and 0 < self.series_limit <= 4096)
         require(sum(row["max_series"] for row in self.metrics.values()) <= self.series_limit)
         for name, row in self.metrics.items():
@@ -66,12 +85,13 @@ class Contract:
             require(type(value) is int and value in (0, 1))
         return name, tuple(sorted(labels.items())), number(value)
 
-    def validate(self, snapshot, now):
-        require(snapshot["version"] == 1)
-        require(snapshot["boot"] == now["boot"], "observations belong to a different boot")
-        age = now["mono"] - number(snapshot["mono"])
-        wall_age = now["wall"] - number(snapshot["wall"])
-        require(0 <= age <= 60 and abs(wall_age - age) <= CLOCK_SKEW, "snapshot clock or freshness")
+    def validate(self, snapshot, now, scope=None):
+        require(snapshot["version"] == SNAPSHOT_VERSION, "unsupported snapshot version")
+        if scope is not None:
+            require(snapshot["scope"] == scope, "snapshot belongs to a different configuration")
+        started, published = snapshot["cycle_started"], snapshot["published"]
+        require(elapsed_between(started, published) <= 30, "collection publication budget exceeded")
+        require(elapsed_between(published, now) <= 60, "snapshot expired")
         counts, keys, output = Counter(), set(), {}
         seen_sources = set()
 
@@ -90,34 +110,48 @@ class Contract:
             require(node in self.sources[group] and (group, node) not in seen_sources)
             seen_sources.add((group, node))
             status = {"node": node, "source": group}
-            deadline = 60 if group in {"resources", "interfaces"} else 45
-            elapsed = now["mono"] - number(entry["observed_mono"])
-            require(elapsed + 1e-6 >= age)
+            began, observed, finished = (entry[key] for key in ("started", "observed", "finished"))
+            elapsed_between(started, began)
+            elapsed_between(began, observed)
+            elapsed_between(observed, finished)
+            elapsed_between(finished, published)
+            elapsed = elapsed_between(observed, now)
+            duration = elapsed_between(began, finished)
+            require(abs(number(entry["duration"]) - duration) <= 1e-6, "invalid source duration")
             up = entry["up"]
             require(type(up) is int and up in (0, 1))
             require(up or not entry["samples"])
-            native_deadline = entry.get("valid_until")
-            native_remaining = (
-                number(native_deadline) - now["mono"] if native_deadline is not None else deadline
-            )
-            remaining = min(deadline - elapsed, native_remaining)
-            usable = up == 1 and remaining > 0
+            deadline = self.freshness[group]
+            usable = up == 1 and elapsed < deadline
             add(group, "isp_lab_source_up", status, int(usable))
-            add(group, "isp_lab_source_collection_duration_seconds", status, entry["duration"])
+            add(group, "isp_lab_source_collection_duration_seconds", status, duration)
             add(group, "isp_lab_source_errors_total", status, entry["errors"])
-            if entry["last_success"] is not None:
-                last_success = number(entry["last_success"])
-                require(last_success <= snapshot["wall"] + CLOCK_SKEW)
-                add(group, "isp_lab_source_last_success_timestamp_seconds", status, last_success)
+            last_success = entry["last_success"]
+            if last_success is not None:
+                elapsed_between(last_success, published)
+                require(last_success == observed if up else last_success["mono"] <= began["mono"])
+                add(
+                    group,
+                    "isp_lab_source_last_success_timestamp_seconds",
+                    status,
+                    last_success["wall"],
+                )
+            else:
+                require(not up)
             if usable:
                 add(
                     group,
                     "isp_lab_snapshot_deadline_timestamp_seconds",
                     status,
-                    now["wall"] + remaining,
+                    now["wall"] + deadline - elapsed,
                 )
-                for name, labels, value in entry["samples"]:
-                    require(self.metrics[name]["group"] == group and labels["node"] == node)
+            for name, labels, value, native_deadline in entry["samples"]:
+                require(self.metrics[name]["group"] == group and labels["node"] == node)
+                self.sample(name, labels, value)
+                age_limit = self.metrics[name]["freshness_seconds"]
+                native = number(native_deadline) if native_deadline is not None else None
+                require(native is None or native >= observed["mono"])
+                if up and elapsed < age_limit and (native is None or native > now["mono"]):
                     add(group, name, labels, value)
         require(
             seen_sources

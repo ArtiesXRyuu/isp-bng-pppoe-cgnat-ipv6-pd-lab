@@ -9,10 +9,12 @@ import re
 import secrets
 import selectors
 import shutil
+import stat
 import subprocess
 import sys
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -40,16 +42,37 @@ from automation.runtime import (
 from automation.stage02 import ROOT, load_lock
 from automation.topology import make_plan
 from monitoring.exporters import aaa, bgp, bng, cgn, system
-from monitoring.exporters.protocol import MAX_SNAPSHOT, Contract, clock, read_json, require
+from monitoring.exporters.protocol import (
+    MAX_SNAPSHOT,
+    SNAPSHOT_VERSION,
+    Contract,
+    clock,
+    elapsed_between,
+    read_json,
+    require,
+)
 
 FILES = ROOT / "monitoring"
 STATE = "monitoring.json"
+DESTROYING = "monitoring-destroying"
 NMS = "nms-01"
 RUNTIME = "/run/isp-monitoring"
+COLLECTION_SECONDS = 18
+WORKERS = 4
 TMPFS = "rw,nosuid,nodev,noexec,size=512m,mode=0755"
 MEMORY = 768 * 1024 * 1024
 DS_UID = "isp-prometheus"
 ENDPOINTS = {"exporter": 9910, "prometheus": 9090, "grafana": 3000}
+UNPRIVILEGED = (
+    "setpriv",
+    "--reuid=65534",
+    "--regid=65534",
+    "--clear-groups",
+    "--bounding-set=-all",
+    "--inh-caps=-all",
+    "--ambient-caps=-all",
+    "--no-new-privs",
+)
 ERRORS = (
     LabError,
     OSError,
@@ -102,6 +125,7 @@ def contract_document(plan, inventory):
         "pd": bngs,
         "qos": bngs,
         "recovery": bngs,
+        "reconciliation": ["cgn-01", "edge-01"],
         "grants": [*bngs, "cgn-01"],
         "cgn": ["cgn-01"],
         "nat": ["cgn-01"],
@@ -119,7 +143,10 @@ def contract_document(plan, inventory):
         "interface": sorted({name for rows in interfaces.values() for name in rows}),
         "source": list(sources),
         "result": ["accept", "reject"],
+        "timing": ["planned", "worker-loss-observed"],
+        "reconciler": ["cgnat", "ipv6", "bgp"],
         "address_family": ["ipv4", "ipv6"],
+        "grant_state": ["matched", "missing", "pending", "expired", "revoked", "unknown"],
         "direction": ["download", "upload", "rx", "tx"],
         "service_profile": sorted(inventory["service_profiles"]),
         "reason": ["invalid-record", "storage-exhausted", "storage-error", "source-gap"],
@@ -153,6 +180,33 @@ def render(profile, dest, inventory=None):
                         "static_configs": [{"targets": ["127.0.0.1:9910"], "labels": {"nms": NMS}}],
                     }
                 )
+    expected = []
+    if NMS in plan["nodes"]:
+        for source, nodes in doc["sources"].items():
+            for node in nodes:
+                expected.append(
+                    {
+                        "record": "isp_lab:source_expected",
+                        "expr": "vector(1)",
+                        "labels": {"source": source, "node": node},
+                    }
+                )
+        for source, metric in (
+            ("bng", "isp_lab_accel_ready"),
+            ("aaa", "isp_lab_pppoe_expected_sessions"),
+            ("logging", "isp_lab_operational_log_ready"),
+            ("logging", "isp_lab_operational_nat_mirror_complete"),
+        ):
+            for node in doc["sources"][source]:
+                expected.append(
+                    {
+                        "record": "isp_lab:measurement_missing",
+                        "expr": f'vector(1) unless on () {metric}{{node="{node}"}}',
+                        "labels": {"source": source, "node": node, "measurement": metric},
+                    }
+                )
+    rules = [{"name": "isp-lab-expected", "rules": expected}] if expected else []
+    (dest / "expected-sources.yml").write_text(yaml.safe_dump({"groups": rules}, sort_keys=False))
     (dest / "prometheus.yml").write_text(yaml.safe_dump(base, sort_keys=False))
     (dest / "contract.json").write_text(json.dumps(doc, sort_keys=True))
     for name in ("dashboards", "provisioning"):
@@ -204,9 +258,14 @@ def bounded_command(*args, timeout=3, check=True, input_text=None, env=None):
 
 class Context:
     command_error = (LabError, subprocess.SubprocessError)
+    host_command = staticmethod(bounded_command)
 
     def __init__(self, path, plan, info, rows, contract):
         self.path, self.rows, self.contract = path, rows, contract
+        self.cache = {}
+        self.guards = {}
+        self.cache_lock = threading.Lock()
+        self.acquisition = threading.local()
         self.instance = info["instance"]
         profile = plan["profile"]
         self.aaa = AAA(path, profile, self.instance, rows, self.execute, None)
@@ -214,6 +273,30 @@ class Context:
         self.pd = IPv6PD(path, plan, info, rows, self.execute, None, self.aaa)
         self.bgp = BGP(path, profile, self.instance, rows, self.execute, None)
         self.fixture = Fixture(path, profile, rows, self.execute, None, aaa=self.aaa)
+
+    def shared(self, name, reader):
+        # One read and one verdict per acquisition. Failed reads are scoped
+        # to dependent observations for this cycle, never carried to the next.
+        with self.cache_lock:
+            first = name not in self.cache
+            if first:
+                self.cache[name] = (Future(), clock())
+            result, started = self.cache[name]
+        if started["mono"] < getattr(self.acquisition, "started", started)["mono"]:
+            self.acquisition.started = started
+        if first:
+            try:
+                result.set_result(reader())
+            except ERRORS as exc:
+                result.set_exception(exc)
+            except BaseException:
+                result.cancel()
+                raise
+        return result.result(timeout=bounded_timeout(name, 7))
+
+    def guard(self, source, node, verify, *, family=None):
+        with self.cache_lock:
+            self.guards[source, node, family] = verify
 
     @staticmethod
     def execute(row, *args, **options):
@@ -233,12 +316,66 @@ class Context:
         return self.execute(self.rows[node], *args, **options)
 
 
+def changed_guards(context):
+    failed = []
+    with execution_budget(3):
+        for key, verify in context.guards.items():
+            try:
+                with execution_budget(1.25):
+                    require(verify(), "source generation changed")
+            except ERRORS:
+                failed.append(key)
+    return failed
+
+
+def omit_changed(entries, failures, previous):
+    for source, node, family in failures:
+        for entry in entries:
+            if (entry["source"], entry["node"]) != (source, node):
+                continue
+            if family and entry["up"]:
+                entry["samples"] = [
+                    row for row in entry["samples"] if row[1].get("address_family") != family
+                ]
+                entry["samples"].append(
+                    [
+                        "isp_lab_forwarding_grants_witnessed",
+                        {"node": node, "address_family": family},
+                        0,
+                        None,
+                    ]
+                )
+                entry["samples"].append(
+                    [
+                        "isp_lab_forwarding_grants_state",
+                        {"node": node, "address_family": family, "grant_state": "unknown"},
+                        1,
+                        None,
+                    ]
+                )
+            elif entry["up"]:
+                last = previous.get((source, node), {}).get("last_success")
+                entry.update(up=0, samples=[], last_success=last, errors=entry["errors"] + 1)
+
+
 def grants(context, node, emit):
     if node == "cgn-01":
         cgn.capacity(context, node, emit)
     else:
-        cgn.grants(context, node, emit)
-        bng.pd_grants(context, node, emit)
+        for family, collect in (("ipv4", cgn.grants), ("ipv6", bng.pd_grants)):
+            samples = []
+            try:
+                with execution_budget(3.5):
+                    collect(
+                        context, node, lambda *args, buffer=samples, **kw: buffer.append((args, kw))
+                    )
+            except ERRORS:
+                emit("forwarding_grants_witnessed", 0, address_family=family)
+                emit("forwarding_grants_state", 1, address_family=family, grant_state="unknown")
+            else:
+                for args, options in samples:
+                    emit(*args, **options)
+                emit("forwarding_grants_witnessed", 1, address_family=family)
 
 
 COLLECTORS = {
@@ -254,46 +391,70 @@ COLLECTORS = {
     "pd": bng.pd_allocations,
     "qos": bng.qos,
     "recovery": system.recovery,
+    "reconciliation": system.reconciliation,
     "resources": system.resources,
     "interfaces": system.interfaces,
 }
 
 
 def collect_one(context, source, node, previous, deadline):
-    started = time.monotonic()
-    samples, source_deadlines = [], []
+    started = clock()
+    acquisition = getattr(context, "acquisition", None)
+    if acquisition is not None:
+        acquisition.started = started
+    samples = []
     old = previous.get((source, node), {})
 
     def emit(name, value, *, valid_until=None, **labels):
         if valid_until is not None:
-            require(type(valid_until) in (float, int) and valid_until > time.monotonic())
-            source_deadlines.append(valid_until)
+            require(type(valid_until) in (float, int) and valid_until >= started["mono"])
         metric = "isp_lab_" + name
         labels["node"] = node
         context.contract.sample(metric, labels, value)
-        samples.append([metric, labels, value])
+        samples.append([metric, labels, value, valid_until])
 
     try:
-        remaining = deadline - started
+        remaining = deadline - started["mono"]
         require(remaining > 0, "collection cycle exhausted")
-        with execution_budget(min(remaining, 5 if source in {"grants", "qos", "transit"} else 2.5)):
+        with execution_budget(min(remaining, 7 if source in {"grants", "qos", "transit"} else 2.5)):
             COLLECTORS[source](context, node, emit)
         require(time.monotonic() <= deadline)
         up = 1
     except ERRORS:
         up = 0
         samples.clear()
+    finished = clock()
+    if acquisition is not None:
+        started = acquisition.started
+    if not up and old.get("last_success") and old["last_success"]["mono"] > started["mono"]:
+        old = {**old, "last_success": None}
+    entry = envelope(source, node, started, finished, up, samples, old)
+    return entry
+
+
+def envelope(source, node, started, finished, up, samples, old):
+    # The first-read boundary is a conservative observation timestamp for a
+    # multi-read source. Later verification does not extend its lifetime.
     return {
         "source": source,
         "node": node,
         "up": up,
         "samples": samples,
-        "observed_mono": started,
-        "valid_until": min(source_deadlines) if up and source_deadlines else None,
-        "duration": time.monotonic() - started,
-        "last_success": time.time() if up else old.get("last_success"),
-        "errors": (old.get("errors", 0) + (not up)),
+        "started": started,
+        "observed": started,
+        "finished": finished,
+        "duration": elapsed_between(started, finished),
+        "last_success": started if up else old.get("last_success"),
+        "errors": old.get("errors", 0) + (not up),
     }
+
+
+def stable_pdp(rows):
+    fields = ("node", "class", "sid", "ifindex", "cpe_index", "group", "prefix", "lan")
+    return (
+        rows["pending"],
+        {key: [row.get(k) for k in fields] for key, row in rows["rows"].items()},
+    )
 
 
 def witnesses(path, rows):
@@ -327,35 +488,88 @@ def witnesses(path, rows):
     return {"files": hashes, "nodes": nodes, "boot": clock()["boot"]}
 
 
-def retained_nat_gaps(context, observed, config):
+def retained_nat_gaps(context, observed, config, cursor):
+    """Advance over immutable sealed evidence without exposing any flow identity."""
     cgn = context.cgn.configured()
     directory = cgn.evidence_dir
-    source = directory / MANIFEST
-    manifest = read_json(source, 32 * 1024)
-    entries = manifest_entries(manifest)
+    manifest = directory / MANIFEST
+    raw = log_pipeline.private_bytes(manifest, 32 * 1024)
+    entries = manifest_entries(json.loads(raw))
+    scope = {
+        "deployment": context.instance,
+        "generation": cgn.generation,
+        "mapping_sha256": cgn.mapping.digest,
+    }
+    current = cursor if cursor and cursor.get("scope") == scope else None
+    coverage = bool(current and current["gap"])
+    serial, offset, digest, sealed = (
+        (current["serial"], current["offset"], current["digest"], current["sealed"])
+        if current
+        else (0, 0, None, True)
+    )
+    require(
+        type(serial) is int
+        and serial >= 0
+        and type(offset) is int
+        and offset >= 0
+        and type(sealed) is bool
+        and (digest is None or re.fullmatch(r"[0-9a-f]{64}", digest)),
+        "invalid NAT mirror cursor",
+    )
+    discontinuity = False
+    if entries:
+        earliest, latest = entries[0]["serial"], entries[-1]["serial"]
+        require(serial <= latest, "NAT mirror manifest regressed")
+        if serial < earliest and (serial + 1 < earliest or not sealed):
+            coverage = discontinuity = True
+    else:
+        require(serial == 0, "NAT mirror manifest was replaced")
     rows = []
-    # This telemetry mirror reads only the newest sealed segment. The full
-    # forensic chain, including any earlier gaps, remains in the private store.
-    for segment in entries[-1:]:
-        with (directory / segment_name(segment["serial"])).open("rb") as stream:
-            body = stream.read(segment["bytes"] + 1)
+    if discontinuity:
+        rows.append(
+            log_pipeline.event(
+                scope=context.instance,
+                config=config,
+                mapping=cgn.mapping.digest,
+                node="cgn-01",
+                source="nat",
+                kind="mirror-discontinuity",
+                observed=observed,
+                evidence=[scope, serial, offset, earliest],
+            )
+        )
+    candidates = [row for row in entries if row["serial"] >= serial]
+    if candidates and candidates[0]["serial"] == serial:
+        require(candidates[0]["sha256"] == digest, "NAT mirror anchor was replaced")
+        if sealed:
+            candidates = candidates[1:]
+    budget = 128
+    for segment in candidates[:4]:
+        seq = segment["serial"]
+        body = log_pipeline.private_bytes(directory / segment_name(seq), segment["bytes"])
         require(
             len(body) == segment["bytes"]
             and body.endswith(b"\n")
             and hashlib.sha256(body).hexdigest() == segment["sha256"],
             "invalid sealed NAT evidence",
         )
-        for offset, line in enumerate(body.splitlines(), 1):
+        lines = body.splitlines()
+        start = offset if seq == serial else 0
+        require(start < len(lines), "cursor offset outside sealed segment")
+        serial, digest, sealed = seq, segment["sha256"], False
+        for offset, line in enumerate(lines[start:], start + 1):
             row = json.loads(line)
-            require((row["segment"], row["offset"]) == (segment["serial"], offset))
-            if row["type"] == "GAP":
-                require(
-                    row["deployment"] == context.instance
-                    and row["deployment_generation"] == cgn.generation
-                    and row["mapping_sha256"] == cgn.mapping.digest
-                    and row["integrity"] == "incomplete",
-                    "invalid NAT evidence scope",
-                )
+            require((row["segment"], row["offset"]) == (serial, offset))
+            require(
+                row["deployment"] == context.instance
+                and row["deployment_generation"] == cgn.generation
+                and row["mapping_sha256"] == cgn.mapping.digest,
+                "invalid NAT evidence scope",
+            )
+            kind = {"GAP": "gap", "NEW": "nat-flow-opened"}.get(row["type"])
+            if kind:
+                if kind == "gap":
+                    require(row["integrity"] == "incomplete")
                 stamp = datetime.fromisoformat(row["observed_utc"])
                 require(stamp.utcoffset() is not None and stamp.timestamp() <= observed + 3)
                 rows.append(
@@ -365,16 +579,36 @@ def retained_nat_gaps(context, observed, config):
                         mapping=cgn.mapping.digest,
                         node="cgn-01",
                         source="nat",
-                        kind="gap",
+                        kind=kind,
                         observed=observed,
                         event_at=stamp.timestamp(),
+                        evidence=[scope, serial, offset, digest],
                     )
                 )
-    require(manifest == read_json(source, 32 * 1024), "NAT retention changed during observation")
-    return rows[-64:]
+                budget -= 1
+            if not budget:
+                break
+        sealed = offset == len(lines)
+        if not budget:
+            break
+    require(raw == log_pipeline.private_bytes(manifest, 32 * 1024), "NAT manifest rotated mid-read")
+    complete = not coverage and (not entries or sealed and serial == entries[-1]["serial"])
+    return (
+        rows,
+        {
+            "scope": scope,
+            "serial": serial,
+            "offset": offset,
+            "digest": digest,
+            "sealed": sealed,
+            "gap": coverage,
+        },
+        complete,
+    )
 
 
-def log_events(context, entries, previous, observed, config, *, clock_changed=False):
+def log_events(context, entries, previous, observed_clock, config, *, clock_changed=False):
+    observed = observed_clock["wall"]
     records = []
     for entry in entries:
         source, node = entry["source"], entry["node"]
@@ -385,8 +619,8 @@ def log_events(context, entries, previous, observed, config, *, clock_changed=Fa
         if old is None or old["up"] != entry["up"]:
             kinds.append("source-available" if entry["up"] else "source-unavailable")
         metric = "isp_lab_" + WATCHED.get(source, "nat_evidence_gap")
-        values = [value for name, _, value in entry["samples"] if name == metric]
-        past = [value for name, _, value in (old or {}).get("samples", []) if name == metric]
+        values = [value for name, _, value, _ in entry["samples"] if name == metric]
+        past = [value for name, _, value, _ in (old or {}).get("samples", []) if name == metric]
         if source == "nat" and values and values != past:
             kinds.append("gap" if values[0] else "gap-cleared")
         elif source in WATCHED and values and past and sum(values) != sum(past):
@@ -405,11 +639,18 @@ def log_events(context, entries, previous, observed, config, *, clock_changed=Fa
                     observed=observed,
                 )
             )
-    evidence_valid = True
+    home = database_storage("full", context.instance)
+    store = log_pipeline.Store(home / "operational-telemetry")
+    cursor = None
     try:
-        records.extend(retained_nat_gaps(context, observed, config))
+        try:
+            previous_cursor = store.checkpoint("nat-mirror.json")
+        except (ValueError, KeyError, TypeError):
+            previous_cursor = None
+        events, cursor, complete = retained_nat_gaps(context, observed, config, previous_cursor)
+        records.extend(events)
     except ERRORS:
-        evidence_valid = False
+        complete = False
     if clock_changed:
         records.append(
             log_pipeline.event(
@@ -422,9 +663,17 @@ def log_events(context, entries, previous, observed, config, *, clock_changed=Fa
                 observed=observed,
             )
         )
-    home = database_storage("full", context.instance)
-    stats = log_pipeline.Store(home / "operational-telemetry").append(records, observed)
-    return {**stats, "nat_mirror_incomplete": int(not evidence_valid)}
+    stats = store.append(records, observed, clock=observed_clock)
+    if cursor is not None:
+        try:
+            atomic_json(store.path / "nat-mirror.json", cursor)
+        except OSError as exc:
+            return {
+                **stats,
+                "nat_mirror_incomplete": 1,
+                "mirror_error": log_pipeline.failure_category(exc),
+            }
+    return {**stats, "nat_mirror_incomplete": int(not complete)}
 
 
 def transfer(row, path, content, mode="0644", owner="0:0"):
@@ -461,6 +710,7 @@ def verified(path, expected):
 
 
 def cycle(path, expected):
+    require(not (path / DESTROYING).exists(), "owned instance destroy is in progress")
     plan, info, rows = verified(path, expected)
     state = read_json(path / STATE)
     require(state["instance"] == expected and state["nms"] == rows[NMS]["Id"])
@@ -473,7 +723,7 @@ def cycle(path, expected):
     started = clock()
     try:
         old = read_json(ledger)
-        if old["generation"] == before:
+        if old.get("version") == SNAPSHOT_VERSION and old["generation"] == before:
             previous = {(row["source"], row["node"]): row for row in old["entries"]}
             prior_clock = old.get("clock")
     except (FileNotFoundError, ValueError):
@@ -488,29 +738,27 @@ def cycle(path, expected):
     )
     if clock_changed:
         previous = {}
-    deadline = started["mono"] + 16
-    with ThreadPoolExecutor(max_workers=4) as workers:
+    deadline = started["mono"] + COLLECTION_SECONDS
+    with ThreadPoolExecutor(max_workers=WORKERS) as workers:
         tasks = [
             workers.submit(collect_one, context, source, node, previous, deadline)
-            for source, nodes in contract.sources.items()
-            if source in COLLECTORS
-            for node in nodes
+            for source in sorted(COLLECTORS, key=lambda key: key in {"resources", "interfaces"})
+            for node in contract.sources[source]
         ]
         entries = [task.result() for task in tasks]
     _, _, current = verified(path, expected)
-    require(before == witnesses(path, current), "ownership or namespace changed during collection")
+    if before != witnesses(path, current):
+        transfer(rows[NMS], RUNTIME + "/snapshot.json", "{}")
+        raise LabError("ownership or namespace changed during collection")
     observed = clock()
-    require(
-        abs((observed["wall"] - started["wall"]) - (observed["mono"] - started["mono"])) <= 3,
-        "monitoring clock discontinuity",
-    )
-    mark = time.monotonic()
+    elapsed_between(started, observed)
+    mark = clock()
     try:
         stats = log_events(
             context,
             entries,
             previous,
-            observed["wall"],
+            observed,
             state["config"],
             clock_changed=clock_changed,
         )
@@ -522,38 +770,78 @@ def cycle(path, expected):
     last = previous.get(("logging", NMS), {})
     diagnostics = {
         labels["reason"]: value
-        for name, labels, value in last.get("samples", [])
+        for name, labels, value, _ in last.get("samples", [])
         if name == "isp_lab_operational_log_errors_total"
     }
-    reason = stats.get("failure") or ("source-gap" if stats.get("nat_mirror_incomplete") else None)
+    reason = (
+        stats.get("failure")
+        or stats.get("mirror_error")
+        or ("source-gap" if stats.get("nat_mirror_incomplete") else None)
+    )
     if reason:
         diagnostics[reason] = diagnostics.get(reason, 0) + 1
     entries.append(
-        {
-            "source": "logging",
-            "node": NMS,
-            "up": 1,
-            "observed_mono": mark,
-            "duration": time.monotonic() - mark,
-            "last_success": time.time(),
-            "errors": last.get("errors", 0),
-            "samples": [
-                ["isp_lab_operational_log_ready", {"node": NMS}, ready],
+        envelope(
+            "logging",
+            NMS,
+            mark,
+            clock(),
+            1,
+            [
+                ["isp_lab_operational_log_ready", {"node": NMS}, ready, None],
+                [
+                    "isp_lab_operational_nat_mirror_complete",
+                    {"node": NMS},
+                    int(ready and not stats.get("nat_mirror_incomplete")),
+                    None,
+                ],
                 *[
-                    ["isp_lab_operational_log_errors_total", {"node": NMS, "reason": key}, value]
+                    [
+                        "isp_lab_operational_log_errors_total",
+                        {"node": NMS, "reason": key},
+                        value,
+                        None,
+                    ]
                     for key, value in diagnostics.items()
                 ],
             ],
-        }
+            last,
+        )
     )
-    snapshot = dict(version=1, **started, entries=entries)
-    contract.validate(snapshot, clock())
-    encoded = json.dumps(snapshot, allow_nan=False)
-    require(len(encoded.encode()) <= MAX_SNAPSHOT)
-    require(before == witnesses(path, current), "generation changed before snapshot publication")
-    transfer(rows[NMS], RUNTIME + "/snapshot.json", encoded)
+    scope = {"instance": state["instance"], "config": state["config"]}
+    try:
+        failed = changed_guards(context)
+        omit_changed(entries, failed, previous)
+        require(
+            before == witnesses(path, current), "generation changed before snapshot publication"
+        )
+        published = clock()
+        snapshot = dict(
+            version=SNAPSHOT_VERSION,
+            scope=scope,
+            cycle_started=started,
+            published=published,
+            entries=entries,
+        )
+        contract.validate(snapshot, clock(), scope)
+        encoded = json.dumps(snapshot, allow_nan=False)
+        require(len(encoded.encode()) <= MAX_SNAPSHOT)
+        transfer(rows[NMS], RUNTIME + "/snapshot.json", encoded)
+        _, _, after = verified(path, expected)
+        require(before == witnesses(path, after), "generation changed during snapshot publication")
+        require(set(changed_guards(context)) <= set(failed), "source changed during publication")
+    except ERRORS:
+        transfer(rows[NMS], RUNTIME + "/snapshot.json", "{}")
+        raise
     atomic_json(
-        ledger, {"generation": before, "entries": entries, "logging": stats, "clock": observed}
+        ledger,
+        {
+            "version": SNAPSHOT_VERSION,
+            "generation": before,
+            "entries": entries,
+            "logging": stats,
+            "clock": published,
+        },
     )
 
 
@@ -651,34 +939,45 @@ def status(path, expected):
     state = read_json(path / STATE)
     require(state["instance"] == info["instance"] and state["nms"] == rows[NMS]["Id"])
     nms = rows[NMS]
-    result = execute(nms, "python3", "-m", "monitoring.exporters.readiness", timeout=8, check=False)
+    result = execute(
+        nms,
+        *UNPRIVILEGED,
+        "python3",
+        "-m",
+        "monitoring.exporters.readiness",
+        timeout=12,
+        check=False,
+    )
     if result.returncode:
         return {"monitoring_ready": False, "state": "unavailable"}
     services = json.loads(result.stdout)
-    sources = sum(
+    scope_matches = services.pop("scope") == {
+        "instance": info["instance"],
+        "config": state["config"],
+    }
+    expected = sum(
         len(nodes)
         for nodes in contract_document(plan, load_inventory(path / "inventory.json"))[
             "sources"
         ].values()
     )
     services["monitoring_ready"] = (
-        services["exporter"]
-        and services["prometheus"]
-        and services["grafana"]
-        and services["fresh_sources"] == sources
-        and services["log_storage_ready"]
-        and services["active_targets"]
-        == len(
-            [
-                v
-                for v in contract_document(plan, load_inventory(path / "inventory.json"))[
-                    "sources"
-                ].values()
-                if v
-            ]
+        scope_matches
+        and services["expected_sources"] == expected
+        and all(
+            services.get(key)
+            for key in (
+                "exporter",
+                "prometheus",
+                "grafana",
+                "snapshot_valid",
+                "process_identity",
+                "target_identity",
+                "source_collection_ready",
+                "log_storage_ready",
+            )
         )
     )
-    services["expected_sources"] = sources
     return services
 
 
@@ -689,12 +988,14 @@ def stop(path, instance, nms):
         return
     state = read_json(path / STATE)
     require(state["instance"] == instance, "monitoring instance mismatch")
+    if nms:
+        require(state["nms"] == nms["Id"], "monitoring container mismatch")
     stop_timer(instance)
     if nms and nms["State"]["Running"]:
-        require(state["nms"] == nms["Id"], "monitoring container mismatch")
         transfer(nms, RUNTIME + "/stop", "")
         result = execute(
             nms,
+            *UNPRIVILEGED,
             "timeout",
             "12",
             "flock",
@@ -704,6 +1005,12 @@ def stop(path, instance, nms):
             check=False,
         )
         require(result.returncode == 0, "owned monitoring processes did not stop")
+        result = execute(
+            nms, "python3", "-m", "monitoring.exporters.readiness", "--stopped", check=False
+        )
+        require(
+            result.returncode == 0, "monitoring ports still have listeners; keep instance state"
+        )
     (path / STATE).unlink()
     (path / "monitoring-ledger.json").unlink(missing_ok=True)
 
@@ -714,6 +1021,7 @@ def configure(path, expected=None):
     from automation.pppoe import poll
     from automation.runtime import gate
 
+    require(not (path / DESTROYING).exists(), "owned instance destroy is in progress")
     plan, info, rows = verified(path, expected)
     gate(load_lock(), "deploy")
     gate(load_lock(), "aaa")
@@ -756,7 +1064,17 @@ def configure(path, expected=None):
     execute(nms, "rm", "-f", f"{root}/stop")
     for name in ("admin", "signing"):
         target = f"{root}/credentials/{name}"
-        if execute(nms, "test", "-s", target, check=False).returncode:
+        result = execute(
+            nms,
+            "python3",
+            "-m",
+            "monitoring.exporters.readiness",
+            "--credential",
+            name,
+            check=False,
+        )
+        require(result.returncode in {0, 3}, "unsafe existing monitoring credential")
+        if result.returncode == 3:
             transfer(nms, target, secrets.token_urlsafe(36), "0400", "65534:65534")
     from tempfile import TemporaryDirectory
 
@@ -772,6 +1090,16 @@ def configure(path, expected=None):
                 config.update(relative.encode() + b"\0" + content.encode() + b"\0")
                 transfer(nms, f"{root}/{relative}", content)
     execute(nms, "promtool", "check", "config", f"{root}/prometheus.yml", timeout=10)
+    transfer(
+        nms,
+        f"{root}/scope.json",
+        json.dumps(
+            {
+                "instance": info["instance"],
+                "config": config.hexdigest(),
+            }
+        ),
+    )
     atomic_json(
         path / STATE, {"instance": info["instance"], "nms": nms["Id"], "config": config.hexdigest()}
     )
@@ -783,14 +1111,7 @@ def configure(path, expected=None):
             "--user",
             "0:0",
             nms["Id"],
-            "setpriv",
-            "--reuid=65534",
-            "--regid=65534",
-            "--clear-groups",
-            "--bounding-set=-all",
-            "--inh-caps=-all",
-            "--ambient-caps=-all",
-            "--no-new-privs",
+            *UNPRIVILEGED,
             "python3",
             "-m",
             "monitoring.exporters.supervisor",
@@ -800,7 +1121,9 @@ def configure(path, expected=None):
 
         def services_ready():
             state = status(path, expected)
-            return state.get("grafana") and state.get("prometheus") and state.get("exporter")
+            return all(
+                state.get(key) for key in ("grafana", "prometheus", "exporter", "process_identity")
+            )
 
         poll(services_ready, "Prometheus and provisioned Grafana", seconds=40)
     except BaseException:
@@ -811,6 +1134,15 @@ def configure(path, expected=None):
 @contextmanager
 def monitor_lock(path):
     fd = os.open(path / "monitoring.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    details = os.fstat(fd)
+    if (
+        not stat.S_ISREG(details.st_mode)
+        or details.st_uid != os.geteuid()
+        or details.st_nlink != 1
+        or stat.S_IMODE(details.st_mode) != 0o600
+    ):
+        os.close(fd)
+        raise LabError("unsafe monitoring lock")
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)

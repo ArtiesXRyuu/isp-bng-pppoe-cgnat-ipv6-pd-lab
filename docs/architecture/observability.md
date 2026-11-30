@@ -19,7 +19,7 @@ It verifies container ownership, image ID, capability and mount policy, the host
 boot and network namespace fingerprints, and configuration and recovery journal
 identities on both sides of collection. Accel-PPP and grant collectors also verify
 worker or session generations. Queries run under individual deadlines with at most
-four concurrent source jobs, 512 KiB of CLI output per command, and a 16-second
+four concurrent source jobs, 512 KiB of CLI output per command, and an 18-second
 collection budget. The monitoring timer uses a separate lock and reduced CPU
 priority. A failed source omits its samples and preserves its last success time
 within the same collector generation. Monitoring never renews a grant.
