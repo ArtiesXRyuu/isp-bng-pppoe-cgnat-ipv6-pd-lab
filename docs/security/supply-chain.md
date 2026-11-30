@@ -43,3 +43,14 @@ are outside the security workflow contract.
 The image, Trivy and SBOM results are blocked when signed package inputs or
 the rootful runtime are unavailable. Local parser checks and a tool version
 check count as tool verification only.
+
+## Stage 10 monitoring image
+
+The optional monitoring family uses pinned Prometheus release archive SHA-256
+and official Grafana Ubuntu AMD64 manifest digest from `versions.lock`.
+Prometheus and promtool are both checked against the release version at build.
+Grafana's verified source artifact, target exact Python/util-linux Ubuntu package
+plan, runtime source fingerprints, Buildx provenance, Trivy and CycloneDX SBOM
+are covered by the existing release gate. The target image still requires the
+signed Ubuntu Snapshot and existing package-resolution gates. The private GitHub
+repository's native dependency-review status remains blocked in this environment.

@@ -1,6 +1,7 @@
 # hadolint global ignore=DL4006
 # Every stage inherits the Ubuntu Bash pipefail shell.
 ARG UBUNTU_IMAGE
+ARG GRAFANA_IMAGE=docker.io/grafana/grafana@sha256:e16e6da7851b63e727028df41daec1cff5d0c644c188f1418058341c00817d7b
 FROM ${UBUNTU_IMAGE} AS ubuntu
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
@@ -161,4 +162,28 @@ RUN --mount=type=secret,id=apt_ca,required=true \
     | APT_CA=/run/secrets/apt_ca xargs -r /usr/local/sbin/isp-apt-snapshot
 RUN test -x /usr/lib/postgresql/16/bin/postgres && command -v psql \
     && command -v pg_isready && command -v pg_dump && getent passwd postgres
+USER 65534:65534
+
+FROM ${GRAFANA_IMAGE} AS grafana-source
+
+FROM base AS monitoring
+USER 0:0
+ARG MONITORING_PACKAGES
+ARG PROMETHEUS_SHA256
+ARG PROMETHEUS_VERSION
+ARG GRAFANA_VERSION
+RUN --mount=type=secret,id=apt_ca,required=true \
+    printf '%s\n' "${MONITORING_PACKAGES:?}" \
+    | APT_CA=/run/secrets/apt_ca xargs -r /usr/local/sbin/isp-apt-snapshot
+RUN --mount=type=bind,source=prometheus.tar.gz,target=/tmp/prometheus.tar.gz \
+    printf '%s  /tmp/prometheus.tar.gz\n' "${PROMETHEUS_SHA256:?}" | sha256sum --check - \
+    && tar -xzf /tmp/prometheus.tar.gz --strip-components=1 -C /usr/local/bin \
+       "prometheus-${PROMETHEUS_VERSION:?}.linux-amd64/prometheus" \
+       "prometheus-${PROMETHEUS_VERSION:?}.linux-amd64/promtool" \
+    && /usr/local/bin/prometheus --version 2>&1 | grep -F "version ${PROMETHEUS_VERSION} " \
+    && /usr/local/bin/promtool --version 2>&1 | grep -F "version ${PROMETHEUS_VERSION} "
+COPY --from=grafana-source /usr/share/grafana /opt/grafana
+COPY monitoring-runtime /opt/isp-monitoring/monitoring/exporters
+RUN /opt/grafana/bin/grafana --version | grep -Fx "grafana version ${GRAFANA_VERSION:?}"
+ENV PYTHONPATH=/opt/isp-monitoring
 USER 65534:65534

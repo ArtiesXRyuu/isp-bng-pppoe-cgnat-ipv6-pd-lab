@@ -176,7 +176,7 @@ def pinned_packages(plan, names):
     return [pins[name] for name in names]
 
 
-def image_package_arguments(record):
+def image_package_arguments(record, *, monitoring=False):
     plans = record.get("resolved", {})
     family = {"build": "odhcp-builder", "accel_build": "accel-builder", "accel_runtime": "bng"}
     arguments = {}
@@ -189,13 +189,21 @@ def image_package_arguments(record):
         "router",
         "cgnat",
         "endpoint",
+        *(("monitoring",) if monitoring else ()),
     ):
         plan = "base" if name == "common" else family.get(name, name)
         arguments[f"{name.upper()}_PACKAGES"] = " ".join(
             pinned_packages(plans.get(plan), record[name])
         )
     # Derived targets install on top of the base or shared builder.
-    for plan in ("bng", "cpe", "router", "cgnat", "endpoint"):
+    for plan in (
+        "bng",
+        "cpe",
+        "router",
+        "cgnat",
+        "endpoint",
+        *(("monitoring",) if monitoring else ()),
+    ):
         shared = " ".join(pinned_packages(plans[plan], record["common"]))
         if shared != arguments["COMMON_PACKAGES"]:
             raise LabError(f"{plan}: package plan conflicts with the common image")

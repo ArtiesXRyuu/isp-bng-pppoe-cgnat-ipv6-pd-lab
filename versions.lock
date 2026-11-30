@@ -71,9 +71,15 @@ dnsmasq_source = "https://thekelleys.org.uk/dnsmasq/"
 status = "UNRESOLVED"
 
 [runtime.monitoring]
-prometheus_source = "https://prometheus.io/download/"
-grafana_source = "https://grafana.com/grafana/download"
-status = "UNRESOLVED"
+status = "VERIFIED"
+prometheus_version = "3.5.0"
+prometheus_archive = "https://github.com/prometheus/prometheus/releases/download/v3.5.0/prometheus-3.5.0.linux-amd64.tar.gz"
+prometheus_checksums = "https://github.com/prometheus/prometheus/releases/download/v3.5.0/sha256sums.txt"
+prometheus_sha256 = "e811827af26d822afb09a4f28314f61b618b12cff5369835a67f674d8b46f39a"
+grafana_version = "12.3.1"
+grafana_tag_witness = "docker.io/grafana/grafana:12.3.1-ubuntu"
+grafana_image = "docker.io/grafana/grafana@sha256:e16e6da7851b63e727028df41daec1cff5d0c644c188f1418058341c00817d7b"
+platform = "linux/amd64"
 
 [runtime.traffic_tests]
 iperf3_source = "https://github.com/esnet/iperf/releases"
@@ -136,6 +142,7 @@ cpe = ["ppp", "radvd", "dnsmasq", "conntrack", "util-linux", "python3"]
 router = ["frr", "conntrack", "iperf3"]
 cgnat = ["conntrack", "python3", "util-linux"]
 endpoint = ["iperf3", "python3", "curl", "conntrack"]
+monitoring = ["python3", "util-linux"]
 reason = "Binary package candidates and their transitive dependencies are gated on the verified Ubuntu snapshot."
 
 [stage02.static_tools.shellcheck]

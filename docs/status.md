@@ -497,3 +497,40 @@ Preflight and image scan Make targets exited 2. The snapshot resolver, release
 gate and nftables dry-run exited 1. Image builds, vulnerability scans,
 image-specific SBOMs and live RTO measurements did not run. Stage 10 remains
 dependent on the existing signed-input, runtime and acceptance gates.
+
+## Stage 10 — observability implementation checkpoint
+
+The working branch starts at verified PR #11 merge
+`638ce965cc31de357cbf3f21791b8d292710c546`. The metrics contract, aggregate SQL
+migration 010, host collection, NMS exporter/runtime, rule tests, Grafana
+provisioning, private operational JSONL and NOC runbooks are implemented.
+
+An interim verification passed 547 units, all Stage 01–09 static targets, actual
+Prometheus 3.5.0 rule checks, Prometheus/Grafana 12.3.1 userspace provisioning, 15
+PostgreSQL/FreeRADIUS userspace cases and 12 FRR/iperf3 reference cases. The
+userspace monitoring test used synthetic snapshot values. Target image, NMS
+deployment and M01–M05 still require owned target evidence. Finalizing static
+checks and Git handoff is the next checkpoint.
+
+### Stage 10 verification and handoff
+
+Final static verification passed 548 unit cases, including all 509 prior
+cases and 39 new monitoring cases. The Stage 01–09 checks, all five new
+monitoring targets, both profile renders, the opt-in Containerlab schema
+validation, ShellCheck, Hadolint and actionlint exited 0. Inventory and SQL
+migrations 001–009 are byte-identical to the PR #11 merge. Both CGNAT mapping
+digests match the baseline. PostgreSQL/FreeRADIUS userspace passed 15 cases,
+the pinned Accel-PPP patch check passed one, and FRR/iperf3 passed 12. The
+actual checksum-pinned Prometheus and Grafana userspace process test passed
+against a synthetic snapshot and verified five provisioned dashboards and
+their datasource.
+
+M01–M05 are blocked on owned runtime evidence. Read-only preflight exited 2
+through Make. Target image build and security-scan both exited 2 at the
+signed Ubuntu Snapshot and exact image-package gate. The managed Debian host
+has rootless Docker, no /dev/ppp, missing namespace capabilities, missing
+Containerlab and no usable host systemd transient timer. The Ubuntu Snapshot
+request returned HTTP 403. The GitHub native dependency-review API was also
+forbidden. No target image, Trivy scan or image-specific SBOM was produced.
+Subscriber-path capacity and complete BNG container-loss recovery remain
+open. Stage 11 requires target pins, scoped runtime evidence and release gates.

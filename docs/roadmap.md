@@ -43,3 +43,11 @@ Stage 10 depends on signed target packages, pinned images, image-specific
 vulnerability/SBOM and privilege evidence, and isolated Stage 09 S01–S05
 acceptance. Stage 08 R01–R05 and the subscriber-path capacity gate remain
 outstanding where live infrastructure has not been verified.
+
+## Stage 10 closure
+
+Static rendering and userspace validation are tracked in
+[engineering status](status.md). Record actual M01–M05 evidence on an owned
+target, resolve exact target package and release checks, and verify private
+native dependency review before Stage 11. The prior subscriber-path capacity
+and complete BNG container-loss limitations stay open.

@@ -1,0 +1,13 @@
+groups:
+  - name: isp-lab-recording
+    rules:
+      - record: isp_lab:source_fresh
+        expr: (isp_lab_source_up == 1) and on (node, source) (isp_lab_snapshot_deadline_timestamp_seconds > time())
+      - record: isp_lab:ipv6_prefix_utilization_ratio
+        expr: (isp_lab_ipv6_prefix_allocations / (isp_lab_ipv6_prefix_capacity > 0)) and on (node) isp_lab:source_fresh{source="pd"}
+      - record: isp_lab:interface_bits_per_second
+        expr: (8 * rate(isp_lab_interface_bytes_total[2m])) and on (node) isp_lab:source_fresh{source="interfaces"}
+      - record: isp_lab:auth_attempts_5m
+        expr: sum by (node) (increase(isp_lab_auth_results_total[5m])) and on (node) isp_lab:source_fresh{source="aaa"}
+      - record: isp_lab:auth_reject_ratio_5m
+        expr: increase(isp_lab_auth_results_total{result="reject"}[5m]) / on (node) (isp_lab:auth_attempts_5m > 0)

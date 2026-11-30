@@ -1,0 +1,10 @@
+apiVersion: 1
+providers:
+  - name: ISP Broadband Lab
+    type: file
+    folder: ISP Broadband Lab
+    disableDeletion: false
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /run/isp-monitoring/dashboards

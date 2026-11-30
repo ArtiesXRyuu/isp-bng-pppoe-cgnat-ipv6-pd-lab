@@ -108,3 +108,12 @@ namespace capability evidence, plus pinned image, scanner and SBOM evidence.
 The failover fixture requires the full dual-stack profile with working
 PPP, nftables, conntrack, tc, FRR, systemd timers, AAA and database.
 See [privilege inventory](../security/privilege-inventory.md).
+
+## Stage 10 monitoring requirements
+
+The optional image adds pinned Prometheus/promtool 3.5.0, Grafana 12.3.1, and
+exact Ubuntu Snapshot Python 3 and util-linux packages. The trusted host uses the
+existing pinned Python dependencies and the source nodes' existing psql, Accel,
+FRR, netfilter and iproute2 commands. NMS needs one core and a 768 MiB memory
+ceiling with up to 512 MiB of private tmpfs. Confirm cgroup v2, systemd timer,
+the pinned Containerlab resource settings, and standard target image gates.

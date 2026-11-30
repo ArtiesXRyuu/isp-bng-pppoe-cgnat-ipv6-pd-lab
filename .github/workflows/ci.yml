@@ -72,6 +72,31 @@ jobs:
           make bgp-config PROFILE=smoke PYTHON=python
           make bgp-config PROFILE=full PYTHON=python
 
+      - name: Validate observability contracts, dashboards and log schema
+        run: |
+          make check-monitoring check-metrics check-dashboards check-logging PYTHON=python
+          make monitoring-config PROFILE=smoke PYTHON=python
+          make monitoring-config PROFILE=full PYTHON=python
+      - name: Verify pinned Prometheus artifact and exercise alert rules
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf -- "$tmp"' EXIT
+          python - "$tmp" <<'PYCODE'
+          import sys
+          from pathlib import Path
+          from automation.images import download
+          from automation.observability import dependency
+          from automation.stage02 import load_lock
+
+          pin = dependency(load_lock()["runtime"]["monitoring"])
+          download(pin["prometheus_archive"], Path(sys.argv[1]) / "prometheus.tar.gz",
+                   pin["prometheus_sha256"])
+          PYCODE
+          tar -xzf "$tmp/prometheus.tar.gz" --strip-components=1 -C "$tmp" --wildcards '*/promtool'
+          make check-alerts PYTHON=python PROMTOOL="$tmp/promtool"
+
   userspace-postgresql:
     runs-on: ubuntu-24.04
     timeout-minutes: 5

@@ -23,11 +23,13 @@ from automation.runtime import (
     run,
     snapshot_arguments,
 )
-from automation.stage02 import IMAGE_ROLES, ROOT, image_name, load_lock
+from automation.stage02 import IMAGE_ROLES, ROOT, image_family, image_name, load_lock
 
 GENERATED = ROOT / "generated"
 METADATA = GENERATED / "stage02-images.json"
 FAMILIES = tuple(dict.fromkeys(IMAGE_ROLES.values()))
+RELEASE_FAMILIES = (*FAMILIES, "monitoring")
+MONITORING_SOURCES = ("protocol.py", "readiness.py", "server.py", "supervisor.py")
 HOST_ARTIFACT_PATH = Path("/usr/local/bin/containerlab")
 
 
@@ -51,6 +53,7 @@ def build_fingerprint():
     digest = hashlib.sha256()
     for path in sorted(p for p in (ROOT / "images").rglob("*") if p.is_file()) + [
         ROOT / "versions.lock",
+        *(ROOT / "monitoring/exporters" / name for name in MONITORING_SOURCES),
         *(ROOT / "automation" / name for name in sorted(set(CGNAT_SOURCES + PD_SOURCES))),
     ]:
         digest.update(path.relative_to(ROOT).as_posix().encode() + b"\0")
@@ -197,7 +200,7 @@ def scan_image(scanner, family, image_id):
     return record
 
 
-def build_inputs(lock):
+def build_inputs(lock, monitoring=False):
     stage = lock["stage02"]
     base = stage["ubuntu_image"]
     parent = f"{base['repository']}@{base['linux_amd64_manifest']}"
@@ -206,18 +209,41 @@ def build_inputs(lock):
         "UBUNTU_IMAGE": parent,
         "ACCEL_SHA256": stage["accel_ppp"]["sha256"],
         "ODHCP_SHA256": stage["odhcp6c"]["sha256"],
-        **image_package_arguments(stage["image_packages"]),
+        **image_package_arguments(stage["image_packages"], monitoring=monitoring),
+        **(monitoring_arguments(lock) if monitoring else {}),
         **aaa_package_arguments(lock["stage05"]["packages"], stage["image_packages"]),
     }
 
 
-def build(scan):
+def monitoring_arguments(lock):
+    from automation.observability import dependency
+
+    pin = dependency(lock["runtime"]["monitoring"])
+    return {
+        "GRAFANA_IMAGE": pin["grafana_image"],
+        "GRAFANA_VERSION": pin["grafana_version"],
+        "PROMETHEUS_VERSION": pin["prometheus_version"],
+        "PROMETHEUS_SHA256": pin["prometheus_sha256"],
+    }
+
+
+def source_pins(lock, monitoring=False):
+    return {
+        **{
+            key: lock["stage02"][key]
+            for key in ("ubuntu_image", "apt_snapshot", "accel_ppp", "odhcp6c")
+        },
+        **({"monitoring": lock["runtime"]["monitoring"]} if monitoring else {}),
+    }
+
+
+def build(scan, monitoring=False):
     lock = load_lock()
     gate(lock, "images")
     gate(lock, "aaa")
     docker("info", "--format", "{{.ServerVersion}}")
     stage = lock["stage02"]
-    options = build_inputs(lock)
+    options = build_inputs(lock, monitoring)
     args = [arg for key, value in options.items() for arg in ("--build-arg", f"{key}={value}")]
     GENERATED.mkdir(exist_ok=True)
     fingerprint = build_fingerprint()
@@ -243,7 +269,16 @@ def build(scan):
         for key, name in (("accel_ppp", "accel-ppp"), ("odhcp6c", "odhcp6c")):
             pin = stage[key]
             download(pin["archive"], context / f"{name}.tar.gz", pin["sha256"])
-        for family in FAMILIES:
+        if monitoring:
+            pin = lock["runtime"]["monitoring"]
+            download(
+                pin["prometheus_archive"], context / "prometheus.tar.gz", pin["prometheus_sha256"]
+            )
+            runtime = context / "monitoring-runtime"
+            runtime.mkdir()
+            for name in MONITORING_SOURCES:
+                shutil.copyfile(ROOT / "monitoring/exporters" / name, runtime / name)
+        for family in RELEASE_FAMILIES if monitoring else FAMILIES:
             tag = image_name(family)
             build_metadata = work / f"{family}.provenance.json"
             docker(
@@ -289,9 +324,7 @@ def build(scan):
     record = {
         "created": utcnow(),
         "fingerprint": fingerprint,
-        "source_pins": {
-            key: stage[key] for key in ("ubuntu_image", "apt_snapshot", "accel_ppp", "odhcp6c")
-        },
+        "source_pins": source_pins(lock, monitoring),
         "package_plans": options,
         "images": images,
     }
@@ -309,7 +342,13 @@ def verify_images(plan):
         raise LabError(
             "image metadata is stale; rebuild images from the current pins and Dockerfile"
         )
-    tags = {image_name(IMAGE_ROLES[row["role"]]) for row in plan["nodes"].values()}
+    tags = {image_name(image_family(plan, row["role"])) for row in plan["nodes"].values()}
+    if plan.get("monitoring"):
+        lock = load_lock()
+        if record["source_pins"] != source_pins(lock, True) or record[
+            "package_plans"
+        ] != build_inputs(lock, True):
+            raise LabError("monitoring image dependency evidence is missing or stale")
     verified = {}
     for tag in sorted(tags):
         current = image_metadata(tag)

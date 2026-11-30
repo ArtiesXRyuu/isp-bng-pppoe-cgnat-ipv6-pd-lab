@@ -40,3 +40,11 @@ AAA, database and NAS tuples. PPP negotiation is confined to access terminals.
 Neither simulated provider plane has an Internet or Docker-host uplink.
 All host Docker actions are local and validated against the deployment labels,
 locked images, inventory and instance record.
+
+## Stage 10 observability
+
+The owned lifecycle reads CLI, kernel, and aggregate SQL state from the trusted
+host and provides sanitized snapshots to NMS-01. Prometheus, Grafana, and the
+exporter listen only on NMS loopback. Stage 09 management rules and the AAA-01
+to DB-01 TCP trust boundary remain in effect. The DB-01 local query drops into
+the non-login `isp_metrics` role. See [observability architecture](../architecture/observability.md).

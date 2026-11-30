@@ -1,0 +1,225 @@
+{
+  "uid": "lab-qos-traffic",
+  "title": "QoS and traffic",
+  "schemaVersion": 41,
+  "version": 1,
+  "timezone": "utc",
+  "editable": false,
+  "refresh": "30s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Verified shaping and policing rates",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_qos_rate_bits_per_second) and on (node) isp_lab:source_fresh{source=\"qos\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Physical interface throughput",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "isp_lab:interface_bits_per_second",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Aggregate tc bytes in active sessions",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_qos_active_bytes) and on (node) isp_lab:source_fresh{source=\"qos\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Aggregate tc drops in active sessions",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_qos_active_dropped_packets) and on (node) isp_lab:source_fresh{source=\"qos\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Aggregate tc overlimits in active sessions",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_qos_active_overlimits) and on (node) isp_lab:source_fresh{source=\"qos\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Verified session QoS",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "isp-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "custom": {
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(isp_lab_qos_validated_sessions) and on (node) isp_lab:source_fresh{source=\"qos\"}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "isp-prometheus"
+          }
+        }
+      ]
+    }
+  ]
+}

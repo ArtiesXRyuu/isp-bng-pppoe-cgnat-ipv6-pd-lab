@@ -12,7 +12,7 @@ import yaml
 from jsonschema import Draft7Validator, ValidationError
 
 from automation.ipam.validate import DEFAULT_INVENTORY, InventoryError, load_inventory
-from automation.stage02 import IMAGE_ROLES, PROJECT, ROOT, image_name, load_lock
+from automation.stage02 import IMAGE_ROLES, PROJECT, ROOT, image_family, image_name, load_lock
 
 PROFILES = ("smoke", "full")
 MANAGEMENT_DEVICE = "eth0"
@@ -110,10 +110,14 @@ def topology(plan, instance=None):
         if instance is not None:
             tags["org.isp-bng-lab.instance"] = instance
         nodes[name] = {
-            "image": image_name(IMAGE_ROLES[node["role"]]),
+            "image": image_name(image_family(plan, node["role"])),
             "mgmt-ipv4": node["management_ip"],
             "labels": tags,
         }
+        if name == "nms-01" and plan.get("monitoring"):
+            from automation.observability import RUNTIME, TMPFS
+
+            nodes[name].update(cpu=1, memory="768m", tmpfs={RUNTIME: TMPFS})
         if node["role"] == "database" and instance is not None:
             from automation.aaa import database_storage
             from automation.subscriber_manager.database import DB_DIR

@@ -140,3 +140,12 @@ The full profile can separately opt into manual [recovery](../operations/recover
 and [failback](../operations/failback.md). The controller uses the same
 deployment lock, plus the existing benchmark reservation. Pending operation
 state blocks conflicting provisioning and benchmark changes.
+
+## Opt-in monitoring
+
+Choose `MONITORING=1` at both build and full-profile BGP deployment. NMS-01 is
+already in the full inventory. After existing AAA, CGNAT, IPv6, BGP, and PPPoE
+configuration, use `make configure-monitoring PROFILE=full APPLY=1`. Monitoring
+health is reported separately. Independent collection and stop operations preserve
+the established recovery and reconciliation timing contracts. Destroy stops any
+owned monitoring timer first and retains host evidence.

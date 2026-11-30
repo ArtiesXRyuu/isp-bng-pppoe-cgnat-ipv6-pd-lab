@@ -59,6 +59,9 @@ PROBE ?= 0
 SCAN ?= 0
 CGNAT ?= 0
 IPV6 ?= 0
+MONITORING ?= 0
+EXERCISE ?= 0
+PROMTOOL ?= promtool
 
 topology:
 	$(PYTHON) -m automation.topology --profile "$(PROFILE)" --inventory "$(INVENTORY)"
@@ -73,10 +76,10 @@ bootstrap:
 	scripts/bootstrap.sh $(if $(filter 1,$(APPLY)),--apply)
 
 build:
-	PYTHON="$(PYTHON)" scripts/build.sh $(if $(filter 1,$(SCAN)),--scan)
+	PYTHON="$(PYTHON)" scripts/build.sh $(if $(filter 1,$(SCAN)),--scan) $(if $(filter 1,$(MONITORING)),--monitoring)
 
 deploy:
-	PYTHON="$(PYTHON)" scripts/deploy.sh --profile "$(PROFILE)" $(if $(filter 1,$(APPLY)),--apply) $(if $(filter 1,$(CGNAT)),--cgnat) $(if $(filter 1,$(BGP)),--bgp)
+	PYTHON="$(PYTHON)" scripts/deploy.sh --profile "$(PROFILE)" $(if $(filter 1,$(APPLY)),--apply) $(if $(filter 1,$(CGNAT)),--cgnat) $(if $(filter 1,$(BGP)),--bgp) $(if $(filter 1,$(MONITORING)),--monitoring)
 
 healthcheck:
 	PYTHON="$(PYTHON)" scripts/healthcheck.sh --profile "$(PROFILE)"
@@ -277,5 +280,45 @@ integration-resilience:
 	ISP_STAGE09_RESILIENCE=full $(PYTHON) -m pytest tests/resilience
 
 security-scan:
-	$(PYTHON) -m automation.lifecycle build --scan
+	$(PYTHON) -m automation.lifecycle build --scan --monitoring
 	$(PYTHON) -m automation.security_gate release
+
+.PHONY: monitoring-config check-monitoring check-metrics check-alerts check-dashboards check-logging \
+        monitoring-status configure-monitoring stop-monitoring integration-monitoring
+
+monitoring-config:
+	$(PYTHON) -m automation.observability --profile "$(PROFILE)" --output "generated/monitoring/$(PROFILE)"
+
+check-monitoring:
+	$(PYTHON) -m pytest tests/unit/test_monitoring_policy.py
+
+check-metrics:
+	$(PYTHON) -m pytest tests/unit/test_metrics_contract.py tests/unit/test_exporters.py
+
+check-alerts:
+	@set -eu; \
+	  tmp=$$(mktemp -d); \
+	  trap 'rm -rf -- "$$tmp"' EXIT; \
+	  $(PYTHON) -m automation.observability --profile full --output "$$tmp"; \
+	  "$(PROMTOOL)" check config "$$tmp/prometheus.yml"; \
+	  "$(PROMTOOL)" check rules monitoring/prometheus/alerts.yml monitoring/prometheus/recording-rules.yml; \
+	  "$(PROMTOOL)" test rules monitoring/prometheus/tests/rules.yml
+
+check-dashboards:
+	$(PYTHON) -m pytest tests/unit/test_dashboards.py
+
+check-logging:
+	$(PYTHON) -m pytest tests/unit/test_log_pipeline.py
+
+monitoring-status:
+	$(PYTHON) -m automation.lifecycle monitoring-status --profile "$(PROFILE)"
+
+configure-monitoring:
+	$(PYTHON) -m automation.lifecycle configure-monitoring --profile "$(PROFILE)" $(if $(filter 1,$(APPLY)),--apply)
+
+stop-monitoring:
+	$(PYTHON) -m automation.lifecycle stop-monitoring --profile "$(PROFILE)" $(if $(filter 1,$(APPLY)),--apply)
+
+integration-monitoring:
+	@[ "$(APPLY)" = 1 ] && [ "$(PROFILE)" = full ] || { echo 'Monitoring integration requires PROFILE=full APPLY=1'; exit 2; }
+	ISP_MONITORING_FULL=1 ISP_MONITORING_EXERCISE="$(EXERCISE)" $(PYTHON) -m pytest tests/integration/test_monitoring.py -k '$(if $(filter 1,$(EXERCISE)),owned_full_exercise,owned_full_monitoring_readback)'

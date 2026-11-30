@@ -1,0 +1,137 @@
+rule_files:
+- ../alerts.yml
+- ../recording-rules.yml
+evaluation_interval: 15s
+group_eval_order:
+- isp-lab-recording
+- isp-lab-alerts
+tests:
+- interval: 15s
+  name: BNG fires when the active worker fails and clears on recovery; standby stays quiet
+  input_series:
+  - series: isp_lab_source_up{node="bng-01",source="bng"}
+    values: 1+0x25
+  - series: isp_lab_snapshot_deadline_timestamp_seconds{node="bng-01",source="bng"}
+    values: 900+0x25
+  - series: isp_lab_source_up{node="bng-01",source="aaa"}
+    values: 1+0x25
+  - series: isp_lab_snapshot_deadline_timestamp_seconds{node="bng-01",source="aaa"}
+    values: 900+0x25
+  - series: isp_lab_source_up{node="bng-02",source="bng"}
+    values: 1+0x25
+  - series: isp_lab_snapshot_deadline_timestamp_seconds{node="bng-02",source="bng"}
+    values: 900+0x25
+  - series: isp_lab_source_up{node="bng-02",source="aaa"}
+    values: 1+0x25
+  - series: isp_lab_snapshot_deadline_timestamp_seconds{node="bng-02",source="aaa"}
+    values: 900+0x25
+  - series: isp_lab_pppoe_expected_sessions{node="bng-01"}
+    values: 3+0x12
+  - series: isp_lab_pppoe_expected_sessions{node="bng-02"}
+    values: 0+0x12
+  - series: isp_lab_accel_ready{node="bng-01"}
+    values: 1 1 0 0 0 0 1+0x6
+  - series: isp_lab_accel_ready{node="bng-02"}
+    values: 0+0x12
+  alert_rule_test:
+  - eval_time: 15s
+    alertname: BNGActiveDown
+    exp_alerts: []
+  - eval_time: 1m
+    alertname: BNGActiveDown
+    exp_alerts:
+    - exp_labels:
+        node: bng-01
+        severity: critical
+      exp_annotations:
+        summary: Expected active BNG worker is down
+        description: The owned Accel-PPP worker is absent on bng-01 with enabled circuits.
+        runbook: docs/operations/runbooks/pppoe-session-failure.md
+  - eval_time: 1m45s
+    alertname: BNGActiveDown
+    exp_alerts: []
+- interval: 15s
+  name: Measured low utilization, threshold crossing and stale snapshots
+  input_series:
+  - series: isp_lab_source_up{node="cgn-01",source="cgn"}
+    values: 1+0x25
+  - series: isp_lab_snapshot_deadline_timestamp_seconds{node="cgn-01",source="cgn"}
+    values: 120+0x25
+  - series: isp_lab_conntrack_utilization_ratio{node="cgn-01"}
+    values: 0.8 0.8 0.9+0x16
+  alert_rule_test:
+  - eval_time: 15s
+    alertname: CGNConntrackHigh
+    exp_alerts: []
+  - eval_time: 1m30s
+    alertname: CGNConntrackHigh
+    exp_alerts:
+    - exp_labels:
+        node: cgn-01
+        severity: warning
+      exp_annotations:
+        summary: CGN conntrack above 80 percent
+        description: Kernel conntrack entries exceed 80 percent of the reported maximum.
+        runbook: docs/operations/runbooks/cgnat-capacity.md
+  - eval_time: 2m
+    alertname: CGNConntrackHigh
+    exp_alerts: []
+  - eval_time: 3m
+    alertname: ExporterStale
+    exp_alerts:
+    - exp_labels:
+        node: cgn-01
+        source: cgn
+        severity: warning
+      exp_annotations:
+        summary: Monitoring source is unavailable or stale
+        description: Either HTTP scraping failed or the trusted collector could not publish a fresh observation.
+        runbook: docs/operations/runbooks/exporter-stale.md
+- interval: 15s
+  name: Healthy HTTP without source observations and then recovery
+  input_series:
+  - series: up{nms="nms-01",job="radius"}
+    values: 1+0x16
+  - series: isp_lab_source_up{job="radius",node="aaa-01",source="radius"}
+    values: _ _ _ _ 1+0x12
+  alert_rule_test:
+  - eval_time: 45s
+    alertname: ExporterStale
+    exp_alerts:
+    - exp_labels:
+        nms: nms-01
+        job: radius
+        severity: warning
+      exp_annotations:
+        summary: Monitoring source is unavailable or stale
+        description: Either HTTP scraping failed or the trusted collector could not publish a fresh observation.
+        runbook: docs/operations/runbooks/exporter-stale.md
+  - eval_time: 1m
+    alertname: ExporterStale
+    exp_alerts: []
+- interval: 15s
+  name: One rejection stays quiet and sufficient verified outcomes can fire across a reset
+  input_series:
+  - series: isp_lab_source_up{node="bng-01",source="aaa"}
+    values: 1+0x25
+  - series: isp_lab_snapshot_deadline_timestamp_seconds{node="bng-01",source="aaa"}
+    values: 900+0x25
+  - series: isp_lab_auth_results_total{node="bng-01",result="accept"}
+    values: 0 0 0 0 0 0 1 2 1+1x18
+  - series: isp_lab_auth_results_total{node="bng-01",result="reject"}
+    values: 0 0 1 1 1 1 4 8 2+5x18
+  alert_rule_test:
+  - eval_time: 1m
+    alertname: AuthenticationRejectSpike
+    exp_alerts: []
+  - eval_time: 3m
+    alertname: AuthenticationRejectSpike
+    exp_alerts:
+    - exp_labels:
+        node: bng-01
+        severity: warning
+      exp_annotations:
+        summary: RADIUS reject ratio exceeds the lab threshold
+        description: More than 40 percent of at least five recorded authentication outcomes were rejects
+          in five minutes.
+        runbook: docs/operations/runbooks/radius-reject-spike.md

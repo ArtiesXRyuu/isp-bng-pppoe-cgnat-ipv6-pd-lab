@@ -29,3 +29,7 @@ def load_lock():
 
 def image_name(family):
     return f"{PROJECT}/{family}:{VARIANT}"
+
+
+def image_family(plan, role):
+    return role if role == "monitoring" and plan.get("monitoring") else IMAGE_ROLES[role]

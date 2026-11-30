@@ -697,3 +697,61 @@ def test_current_phase_retry_rejects_historical_replays_and_partial_sets(sql):
     assert admit(home_principal, "a3", returned)
     assert sql("SELECT count(*) FROM resilience_transitions;") == "12"
     assert sql("SELECT DISTINCT nas_identifier FROM resilience_owners WHERE enabled;") == home
+
+
+def test_monitoring_role_aggregate_permissions_and_packet_quality(sql):
+    from monitoring.exporters.aaa import QUERY, parse_rows
+
+    sql(migration_sql(migrations()), role="isp_owner")
+    sql(seed_sql(aaa_plan("full", load_inventory())), role="isp_owner")
+    before = parse_rows(sql(QUERY))
+    assert sum(row["expected"] for row in before.values()) == 5
+    assert sum(row["accepts"] for row in before.values()) == 0
+    sql(
+        """
+        INSERT INTO radpostauth(username, reply, nasidentifier, nasipaddress)
+        SELECT c.username, 'Access-Reject', n.nas_identifier, n.nas_address
+        FROM subscriber_circuits c
+        JOIN nas_circuits n USING (nas_identifier, terminal)
+        WHERE c.username = 'SUB-001';
+
+        INSERT INTO radpostauth(username, reply, nasidentifier, nasipaddress)
+        SELECT 'ISP-READINESS', 'Access-Reject', nas_identifier, nas_address
+        FROM nas_circuits LIMIT 1;
+
+        INSERT INTO radius_admissions(token, username, nas_identifier, terminal, session_id,
+                                      auth_version, accepted_at)
+        SELECT repeat('a',32), c.username, c.nas_identifier, c.terminal, 'fixture-a',
+               s.auth_version, now() - interval '1 minute'
+        FROM subscriber_circuits c JOIN subscribers s USING (username)
+        WHERE c.username = 'SUB-001';
+
+        INSERT INTO radacct(acctsessionid, acctuniqueid, username, nasipaddress, nasidentifier,
+                           acctstarttime, acctupdatetime, acctstoptime, calledstationid,
+                           framedipaddress, class)
+        SELECT a.session_id, a.token, a.username, n.nas_address, n.nas_identifier,
+               now() - interval '40 seconds', now(), now(), n.terminal, n.first_ip, a.token
+        FROM radius_admissions a JOIN nas_circuits n USING (nas_identifier, terminal)
+        WHERE a.username = 'SUB-001';
+    """,
+        role="isp_owner",
+    )
+    closed = parse_rows(sql(QUERY))
+    assert sum(row["rejects"] for row in closed.values()) == 1
+    assert sum(row["starts"] for row in closed.values()) == 1
+    assert sum(row["stops"] for row in closed.values()) == 0
+    assert sum(row["open"] for row in closed.values()) == 0
+    sql("UPDATE radacct SET stop_signature = 'fixture-packet';", role="isp_owner")
+    assert sum(row["stops"] for row in parse_rows(sql(QUERY)).values()) == 1
+    for statement in (
+        "SELECT * FROM radcheck",
+        "SELECT * FROM radacct",
+        "SELECT * FROM radius_admissions",
+        "SELECT * FROM ipv6_pd_evidence",
+        "SELECT * FROM radius_dynamic_targets",
+        "UPDATE subscribers SET status = 'suspended'",
+        "DELETE FROM resilience_owners",
+        "SELECT radius_reject('fixture','192.0.2.1','bng-01','','','')",
+    ):
+        assert sql(f"SET ROLE isp_metrics; {statement};", allow_failed=True) != 0
+    assert sql("SELECT rolcanlogin::text FROM pg_roles WHERE rolname = 'isp_metrics';") == "false"
