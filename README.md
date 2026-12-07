@@ -29,13 +29,12 @@ The [inventory](topology/inventory.yml) is authoritative. C-VLANs 101–106 trav
 
 The code implements RADIUS and Class-bound accounting, NAT444 with fixed per-lease port blocks, IPv6CP and DHCPv6-PD, dual-stack eBGP, subscriber QoS, management isolation, fenced reconnect-based BNG recovery, and optional full-profile observability. The stack uses Ubuntu 24.04, Docker Engine and Buildx, Containerlab 0.83.0, Linux Bridge, nftables, tc, Accel-PPP, FreeRADIUS, PostgreSQL, FRRouting, Prometheus 3.5.0 and Grafana 12.3.1. The [protocol flow](docs/architecture/broadband-flow.md) links to the individual contracts.
 
-## Private clone and source checks
+## Clone and source checks
 
-Authenticate with GitHub CLI or an authorized SSH key. Use Python 3.12, venv, pip and GNU Make. See [private access and credentials](docs/security/credential-handling.md).
+Clone the public source repository. Use Python 3.12, venv, pip and GNU Make. See [access and credentials](docs/security/credential-handling.md).
 
 ```sh
-gh auth login
-gh repo clone ArtiesXRyuu/isp-bng-pppoe-cgnat-ipv6-pd-lab -- --branch release/v1.0.0-rc1
+git clone https://github.com/ArtiesXRyuu/isp-bng-pppoe-cgnat-ipv6-pd-lab.git
 cd isp-bng-pppoe-cgnat-ipv6-pd-lab
 python3.12 -m venv .venv
 .venv/bin/python -m pip install --require-hashes -r requirements-dev.txt

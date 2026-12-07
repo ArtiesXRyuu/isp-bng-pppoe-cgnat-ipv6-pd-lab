@@ -1,6 +1,6 @@
 # ISP Broadband Access Lab
 
-**Project description:** An isolated ISP access lab using Containerlab, Linux and Accel-PPP, with PPPoE and RADIUS subscriber authorization, deterministic CGNAT, native IPv6 Prefix Delegation, dual-stack BGP, QoS and Prometheus/Grafana observability. Validation uses commit-bound evidence and separate source and Linux release gates. Describe personal contributions accurately when adapting this summary for a CV.
+**Project description:** An isolated ISP access lab using Containerlab, Linux and Accel-PPP, with PPPoE and RADIUS subscriber authorization, deterministic CGNAT, native IPv6 Prefix Delegation, dual-stack BGP, QoS and Prometheus/Grafana observability. Validation uses commit-bound evidence and separate source and Linux release gates.
 
 - Modeled 24 logical nodes, 23 data-plane links and six subscriber circuits across CPE, QinQ access and aggregation, two BNGs, CGN, edge, upstream, AAA, SQL and NMS.
 - Implemented Class-bound session accounting, deterministic port blocks, PD lease lifecycle, fenced reconnect-based BNG recovery and owned cleanup.

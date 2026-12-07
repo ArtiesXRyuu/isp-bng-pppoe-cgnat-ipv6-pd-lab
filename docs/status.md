@@ -409,7 +409,7 @@ ownership coverage, runtime fixtures, and runbooks. PR lookup returned 403.
 | 15 Tests | Static and userspace coverage expanded for ownership, active NAS, isolation policy, interruptions, privilege and release gates. |
 | 16 CI and CLI | Implemented security targets and read-only workflow. Hosted deployment remains explicit. |
 | 17 Docs | Completed architecture/security docs and operator recovery and failback runbooks. |
-| 18 Delivery | Mandatory local checks passed. The requested feature branch is the Git handoff target. PR creation depends on API access. |
+| 18 Delivery | Mandatory local checks passed. Delivery was scoped to the feature branch; the historical record did not verify PR creation. |
 
 Final local evidence includes 463 passing unit tests (439 previous and 24
 new), seven PostgreSQL tests including concurrent ownership and admission,

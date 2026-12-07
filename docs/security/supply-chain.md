@@ -30,7 +30,7 @@ package plans keep the release gate closed.
 
 The workflows use commit-pinned Actions, `contents: read`, checkout with
 credential persistence disabled, and hosted runners. GitHub-native dependency
-review for this private repository could not be verified because its API
+review at the time of the private repository validation could not be verified because its API
 returned HTTP 403. The native job remains available through the
 `ENABLE_NATIVE_DEPENDENCY_REVIEW` repository variable after feature access
 is verified. The default workflow records native review as blocked and runs
@@ -52,8 +52,7 @@ Prometheus and promtool are both checked against the release version at build.
 Grafana's verified source artifact, target exact Python/util-linux Ubuntu package
 plan, runtime source fingerprints, Buildx provenance, Trivy and CycloneDX SBOM
 are covered by the existing release gate. The target image still requires the
-signed Ubuntu Snapshot and existing package-resolution gates. The private GitHub
-repository's native dependency-review status remains blocked in this environment.
+signed Ubuntu Snapshot and existing package-resolution gates. Native GitHub dependency-review status was blocked in the recorded environment; current feature access requires separate verification.
 
 Stage 11 combines the existing pinned workflow checks with sanitized
 artifact export and a separately authorized trusted runner. Release
