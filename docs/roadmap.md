@@ -1,19 +1,21 @@
 # Development roadmap
 
+The twelve stages below describe the delivered source candidate. Source implementation and runtime acceptance are separate; see [historical stage records](status.md) and [release acceptance](acceptance.md).
+
 | Stage | Scope | Implementation status |
 | --- | --- | --- |
 | 01 | Repository standards, architecture, inventory, IPAM, canonical rendering, and CI | Implemented |
 | 02 | Container images, generated topology, host preflight, and lifecycle automation | Code implemented. Live validation BLOCKED. |
 | 03 | Implement bridged access, C-VLAN isolation, QinQ trunks, and aggregation | Code implemented. Live validation BLOCKED. |
 | 04 | Bring up CPE PPPoE and Accel-PPP session termination | Code implemented. Live validation BLOCKED. |
-| 05 | Integrate FreeRADIUS and PostgreSQL authentication, subscriber profiles, and accounting | NOT RUN |
+| 05 | FreeRADIUS and PostgreSQL authentication, subscriber profiles, and accounting | Code implemented. Live validation BLOCKED. |
 | 06 | Implement deterministic IPv4 CGNAT, port maps, and return routing | Code implemented. Live validation BLOCKED. |
 | 07 | Implement IPv6CP, DHCPv6-PD, routed delegations, and subscriber LAN advertisements | Implemented. Live validation BLOCKED. |
 | 08 | Routing, BGP, and QoS, including FRRouting eBGP and rate-policy verification | Code implemented. Live validation BLOCKED. |
 | 09 | Security and resilience, including policy enforcement and controlled recovery | Code implemented. Live validation BLOCKED. |
-| 10 | Monitoring and logging, including metrics, dashboards, and protocol captures | NOT RUN |
-| 11 | Automated validation and CI/CD, including smoke, full, and opt-in scale scenarios | NOT RUN |
-| 12 | Release and deployment, including repeatable builds, release evidence, and operational documentation | NOT RUN |
+| 10 | Monitoring and logging, including metrics, dashboards, and protocol captures | Code implemented. Live validation BLOCKED. |
+| 11 | Automated validation and CI/CD, including smoke, full, and opt-in scale scenarios | Code implemented. Live validation BLOCKED. |
+| 12 | Release and deployment, including repeatable builds, release evidence, and operational documentation | Source candidate delivered. Stable release BLOCKED. |
 
 Before Stage 02, obtain an isolated Ubuntu 24.04 LTS x86_64 host or VM
 with the Docker and Containerlab privileges required for its network
