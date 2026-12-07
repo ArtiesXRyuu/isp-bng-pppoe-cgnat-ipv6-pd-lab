@@ -1,17 +1,13 @@
-# Private clone to service health
+# Clone to service health
 
 Use an authorized disposable Ubuntu 24.04 amd64 host. The [requirements](requirements.md) describe the kernel, Docker, disk and capability gates. Smoke targets 2 CPU, 4 GiB RAM and 12 GiB free disk. Full targets 4 CPU, 8 GiB RAM and 20 GiB free disk. These targets describe the canonical lab. Scale resources require measurement.
 
 ## Checkout and inspect
 
-Authenticate before cloning. Use GitHub CLI or an SSH key with repository read access. See [credential handling](../security/credential-handling.md).
-
-An authorized SSH checkout can use
-`git clone --branch release/v1.0.0-rc1 git@github.com:ArtiesXRyuu/isp-bng-pppoe-cgnat-ipv6-pd-lab.git`.
+Clone the current default branch; keep runtime credentials local. See [credential handling](../security/credential-handling.md).
 
 ```sh
-gh auth login
-gh repo clone ArtiesXRyuu/isp-bng-pppoe-cgnat-ipv6-pd-lab -- --branch release/v1.0.0-rc1
+git clone https://github.com/ArtiesXRyuu/isp-bng-pppoe-cgnat-ipv6-pd-lab.git
 cd isp-bng-pppoe-cgnat-ipv6-pd-lab
 python3.12 -m venv .venv
 .venv/bin/python -m pip install --require-hashes -r requirements-dev.txt

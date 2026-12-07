@@ -82,7 +82,7 @@
   "release_state": "SOURCE_CANDIDATE",
   "repository": "ArtiesXRyuu/isp-bng-pppoe-cgnat-ipv6-pd-lab",
   "source_scope": "All Git-indexed regular files except release/manifest.json and release/checksums.txt",
-  "source_sha256": "2d68822bb32158d3e73778c706acf4994870db40a55b5e32bdec9eb5953d4dbe",
+  "source_sha256": "b1d3d1ec381a97587affb22fea1b8dedad41a0b844719b139b9d00f8f3d8afc3",
   "sql_migration_sha256": {
     "database/migrations/001_radius.sql": "3ad6c23526e528641a935876c850753189046426d19e10d4b38ac5eae7d7fa81",
     "database/migrations/002_policy.sql": "38943e30e4eee645be06a8f32180cf95860418150c9876514a547b9ec91af246",
